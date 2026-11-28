@@ -56,6 +56,101 @@ test("a network failure is retried for a read and reported, not re-sent, for a w
   assert.equal(write.calls, 1);
 });
 
+test("500 and 529 are retried for a read, and not re-sent for a write", async () => {
+  for (const status of [500, 529]) {
+    const read = script(res(status), res(200));
+    const out = await fetchWithRetry(read.doFetch, { idempotent: true, sleep });
+    assert.equal(out.res.status, 200, `read, ${status}`);
+    assert.equal(out.retries, 1);
+    const write = script(res(status), res(200));
+    assert.equal((await fetchWithRetry(write.doFetch, { idempotent: false, sleep })).res.status, status);
+    assert.equal(write.calls, 1, `write, ${status}`);
+  }
+});
+
+test("a 501 is not retried", async () => {
+  const s = script(res(501), res(200));
+  assert.equal((await fetchWithRetry(s.doFetch, { idempotent: true, sleep })).res.status, 501);
+  assert.equal(s.calls, 1);
+});
+
+/** A 429 whose error body asks for `retryAfter`. */
+const limited = (retryAfter, headers = {}) =>
+  new Response(JSON.stringify({ code: "rate_limited", additional_data: { retry_after: retryAfter } }), { status: 429, headers });
+
+/** The waits (ms) before the retry after `first`, for a write. */
+async function waitsAfter(first) {
+  waits.length = 0;
+  const s = script(first, res(200));
+  assert.equal((await fetchWithRetry(s.doFetch, { idempotent: false, sleep, random: () => 0.5 })).res.status, 200);
+  return [...waits];
+}
+
+test("a 429 without a usable Retry-After waits for the body's retry_after, exactly", async () => {
+  assert.deepEqual(await waitsAfter(limited(4)), [4000]);
+  assert.deepEqual(await waitsAfter(limited(4, { "Retry-After": "soon" })), [4000]);
+  assert.deepEqual(await waitsAfter(limited(2.5, { "Retry-After": "0" })), [2500]);
+});
+
+test("the Retry-After header wins over the body's retry_after", async () => {
+  assert.deepEqual(await waitsAfter(limited(7, { "Retry-After": "2" })), [2000]);
+});
+
+test("a missing or invalid body retry_after waits 1 s", async () => {
+  for (const v of [undefined, null, "4", 0, -3, true]) assert.deepEqual(await waitsAfter(limited(v)), [1000], `retry_after ${v}`);
+  for (const body of ["", "not json", "null", "{}", '{"additional_data":null}']) {
+    assert.deepEqual(await waitsAfter(new Response(body, { status: 429 })), [1000], `body ${body}`);
+  }
+});
+
+test("the caps apply to the body's retry_after too", async () => {
+  assert.deepEqual(await waitsAfter(limited(120)), [10_000]);
+  waits.length = 0;
+  let calls = 0;
+  const out = await fetchWithRetry(async () => (calls++, limited(120)), { idempotent: true, sleep });
+  assert.equal(out.res.status, 429);
+  assert.deepEqual(waits, [10_000, 10_000], "20 s in all");
+  assert.equal(calls, 3);
+});
+
+test("reading a 429 body leaves it for the caller", async () => {
+  const out = await fetchWithRetry(async () => limited(120), { idempotent: true, sleep });
+  assert.equal((await out.res.json()).additional_data.retry_after, 120);
+});
+
+test("a 429 body that stalls, in a reply nothing has read yet, falls back to 1 s", async () => {
+  waits.length = 0;
+  const s = script(new Response(new ReadableStream({ start() {} }), { status: 429 }), res(200));
+  const out = await fetchWithRetry(s.doFetch, { idempotent: false, sleep, timeoutMs: 20 });
+  assert.equal(out.res.status, 200);
+  assert.deepEqual(waits, [1000]);
+});
+
+test("through timedFetch, the body's retry_after is used and the final error keeps its text", async () => {
+  waits.length = 0;
+  const url = new URL("https://api.notion.com/v1/pages");
+  await withFetch(
+    async () => limited(8),
+    async () => {
+      const out = await fetchWithRetry(timedFetch(url, { method: "POST" }, 40), { idempotent: false, sleep, timeoutMs: 40 });
+      assert.equal(out.res.status, 429);
+      assert.equal(JSON.parse(await responseText(out.res)).additional_data.retry_after, 8);
+    },
+  );
+  assert.deepEqual(waits, [8000, 8000]);
+});
+
+test("5xx and network backoff has full jitter under a doubling cap", async () => {
+  for (const failure of [res(503), new Error("boom")]) {
+    for (const [r, want] of [[0, [0, 0, 0]], [0.5, [125, 250, 500]], [0.999, [249.75, 499.5, 999]]]) {
+      waits.length = 0;
+      const s = script(failure, failure, failure, res(200));
+      await fetchWithRetry(s.doFetch, { idempotent: true, sleep, random: () => r });
+      assert.deepEqual(waits, want, `random ${r}`);
+    }
+  }
+});
+
 test("a 4xx other than 429 is returned at once", async () => {
   const s = script(res(404));
   assert.equal((await fetchWithRetry(s.doFetch, { idempotent: true, sleep })).retries, 0);

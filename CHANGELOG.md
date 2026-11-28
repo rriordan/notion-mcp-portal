@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.9.0
+
+Reads survive more transient Notion failures, and a rejected request body points at its schema.
+
+### Added
+
+- **400 schema hint**: a `validation_error` now ends with "For the exact body schema, call
+  notion_find_endpoints with operation_id=<id>." when the method and path match exactly one
+  endpoint in the spec. Paths that match none or several (such as `/v1/users/me`) get no hint.
+
+### Changed
+
+- **500 and 529 are retried for reads**, like 502/503/504. Writes are still never re-sent on a 5xx.
+- **A 429 without a usable `Retry-After` header** waits as long as the error body's
+  `additional_data.retry_after` says (same caps; 1 s if that is missing too). The header wins.
+- **5xx and network backoff has full jitter**: a random wait between 0 and the old fixed delay.
+  429 waits are unchanged.
+
 ## 1.7.0
 
 Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.

@@ -7,7 +7,8 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import spec from "./notion-openapi.json" with { type: "json" };
 import { betaHeader, betaHint } from "./beta.ts";
-import { type DoFetch, errorTag, FetchFailure, fetchWithRetry } from "./retry.ts";
+import { findOperation } from "./ops.ts";
+import { bodyText, type DoFetch, errorTag, FetchFailure, fetchWithRetry } from "./retry.ts";
 import { isReplayable } from "./shape.ts";
 
 export { spec };
@@ -287,9 +288,6 @@ export function timedFetch(url: URL, init: RequestInit, timeoutMs: number): DoFe
   };
 }
 
-/** The decoded body of a Response made by timedFetch. */
-const bodyText = new WeakMap<Response, string>();
-
 /** A reply's text: carried from timedFetch if it made the Response, else read from the body. */
 export async function responseText(res: Response): Promise<string> {
   return bodyText.get(res) ?? (await res.text());
@@ -396,7 +394,8 @@ async function send(
         `Notion API ${res.status} ${err?.code ?? ""}: ${err?.message ?? text}`.trim() +
           errorTag(res.status, err?.code, res.headers.get("Retry-After"), idempotent) +
           hint +
-          (res.status === 400 ? betaHint(err?.message, opts.betas) : ""),
+          (res.status === 400 ? betaHint(err?.message, opts.betas) : "") +
+          (res.status === 400 && err?.code === "validation_error" ? schemaHint(opts.method, url.pathname) : ""),
       ),
       { status: res.status },
     );
@@ -406,7 +405,13 @@ async function send(
   return data;
 }
 
-const DATABASE_NOT_PAGE = /Provided ID ([0-9a-f-]{32,36}) is a database, not a page/i;
+/** Names the endpoint's schema lookup, when exactly one operation in the spec matches the call. */
+function schemaHint(method: string, path: string): string {
+  const id = findOperation(method, path);
+  return id ? ` For the exact body schema, call notion_find_endpoints with operation_id=${id}.` : "";
+}
+
+const DATABASE_NOT_PAGE =/Provided ID ([0-9a-f-]{32,36}) is a database, not a page/i;
 
 /**
  * A database id sent to a page endpoint (GET /v1/pages/{id}/markdown is the usual one) fails

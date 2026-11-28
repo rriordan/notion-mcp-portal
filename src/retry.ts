@@ -2,9 +2,11 @@
  * Retry and error wording for calls to Notion.
  *
  *  - 429: Notion refused the call before running it, so it is safe to repeat for any method.
- *    Wait as long as Retry-After says (capped), up to MAX_RETRIES times.
- *  - 502/503/504 and network failures: the call may or may not have run. Repeat only requests
- *    that change nothing (idempotent); a write is reported, never re-sent.
+ *    Wait as long as Retry-After says, or without a usable header as long as the error body's
+ *    additional_data.retry_after says (else 1 s), capped, up to MAX_RETRIES times.
+ *  - 500/502/503/504/529 and network failures: the call may or may not have run. Repeat only
+ *    requests that change nothing (idempotent); a write is reported, never re-sent. The backoff
+ *    has full jitter: a random wait between 0 and min(250 * 2^attempt, 2000) ms.
  *  - Timeouts: every attempt gets `timeoutMs` (reply headers and a 2xx body; a stalled error body is
  *    dropped instead, see timedFetch in notion.ts). A read that times out is
  *    tried once more; a write that times out is never re-sent, since it may have landed. Timeouts
@@ -17,6 +19,10 @@ export const MAX_RETRIES = 3;
 export const MAX_TIMEOUT_RETRIES = 1;
 const MAX_WAIT_S = 10; // one wait
 const MAX_TOTAL_WAIT_S = 20; // all waits in one call
+/** Replies that don't say whether the call ran. Notion doesn't document 529, so it counts as one. */
+const RETRY_5XX: readonly number[] = [500, 502, 503, 504, 529];
+/** Longest wait for a 429 body that the attempt didn't already read. */
+const MAX_PEEK_MS = 2_000;
 
 export type ErrorClass =
   | "rate_limited"
@@ -96,10 +102,48 @@ export function classify(status: number, code?: string): { cls: ErrorClass; retr
   return { cls: "invalid_request", retryable: false };
 }
 
-/** Retry-After in seconds (a number; an HTTP date is rare from Notion and falls back to 1). */
-export function retryAfterSeconds(header: string | null): number {
-  const n = Number(header);
-  return Number.isFinite(n) && n > 0 ? Math.min(n, MAX_WAIT_S) : 1;
+const isWait = (n: number) => Number.isFinite(n) && n > 0;
+
+/** additional_data.retry_after (a number of seconds) from Notion's JSON error body, else NaN. */
+function bodyRetryAfter(body: string): number {
+  try {
+    const v = (JSON.parse(body) as { additional_data?: { retry_after?: unknown } } | null)?.additional_data?.retry_after;
+    return typeof v === "number" ? v : NaN;
+  } catch {
+    return NaN;
+  }
+}
+
+/**
+ * How long a 429 asks us to wait, in seconds (capped): the Retry-After header (a number; an HTTP
+ * date is rare from Notion and counts as unusable), else the error body's retry_after, else 1.
+ */
+export function retryAfterSeconds(header: string | null, body = ""): number {
+  let n = Number(header);
+  if (!isWait(n)) n = bodyRetryAfter(body);
+  return isWait(n) ? Math.min(n, MAX_WAIT_S) : 1;
+}
+
+/** The decoded body of a Response whose attempt already read it (see timedFetch in notion.ts). */
+export const bodyText = new WeakMap<Response, string>();
+
+/**
+ * A reply's text without consuming it: the text the attempt carried, else a clone's. A clone that
+ * fails or doesn't finish within `capMs` gives "", so a stalled body can't hold up the call.
+ */
+async function peekBody(res: Response, capMs: number): Promise<string> {
+  const carried = bodyText.get(res);
+  if (carried !== undefined) return carried;
+  let expire: (text: string) => void = () => {};
+  const expired = new Promise<string>((resolve) => (expire = resolve));
+  const timer = setTimeout(() => expire(""), capMs);
+  try {
+    return await Promise.race([res.clone().text(), expired]);
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The suffix that tells the model what kind of failure this is and whether repeating can help. */
@@ -112,9 +156,12 @@ export function errorTag(status: number, code: string | undefined, retryAfter: s
 
 export async function fetchWithRetry(
   doFetch: DoFetch,
-  opts: { idempotent: boolean; sleep?: (ms: number) => Promise<void>; timeoutMs?: number },
+  opts: { idempotent: boolean; sleep?: (ms: number) => Promise<void>; random?: () => number; timeoutMs?: number },
 ): Promise<{ res: Response; retries: number }> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const random = opts.random ?? Math.random;
+  /** Full jitter, so callers that failed together don't all come back together. */
+  const backoff = (attempt: number) => random() * Math.min(250 * 2 ** attempt, 2000);
   let waited = 0;
   let timeouts = 0;
   for (let attempt = 0; ; attempt++) {
@@ -157,20 +204,23 @@ export async function fetchWithRetry(
     const last = attempt - timeouts >= MAX_RETRIES;
     if (res) {
       if (res.status === 429 && !last) {
-        const wait = retryAfterSeconds(res.headers.get("Retry-After"));
+        const header = res.headers.get("Retry-After");
+        // The body matters only without a usable header, so it is only looked at then.
+        const body = isWait(Number(header)) ? "" : await peekBody(res, Math.min(MAX_PEEK_MS, opts.timeoutMs || MAX_PEEK_MS));
+        const wait = retryAfterSeconds(header, body);
         if (waited + wait <= MAX_TOTAL_WAIT_S) {
           waited += wait;
           await sleep(wait * 1000);
           continue;
         }
-      } else if ([502, 503, 504].includes(res.status) && opts.idempotent && !last) {
-        await sleep(Math.min(250 * 2 ** attempt, 2000));
+      } else if (RETRY_5XX.includes(res.status) && opts.idempotent && !last) {
+        await sleep(backoff(attempt));
         continue;
       }
       return { res, retries: attempt };
     }
     if (opts.idempotent && !last) {
-      await sleep(Math.min(250 * 2 ** attempt, 2000));
+      await sleep(backoff(attempt));
       continue;
     }
     const why = failure instanceof Error ? failure.message : String(failure);
