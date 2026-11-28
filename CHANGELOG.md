@@ -11,9 +11,11 @@
   without dashes). A peek link's `p` wins over the page behind it, a block link's `#fragment` wins
   under `/v1/blocks/` and in `block_id`, and `v` is ignored. A link is not looked up: a database
   link gives the database id, not a data source id (get that from `GET /v1/databases/{id}` →
-  `data_sources[]`). A Notion link with no id is refused before anything is sent, and so is a link
-  in the path whose query contains `/`, since where it ends is ambiguous. Before, Notion answered
-  400 or 404.
+  `data_sources[]`). A Notion link with no id is refused before anything is sent. So is a link in
+  the path whose `?query` holds a `/` or is followed by more path (`<link>?pvs=4/children`), since
+  a query value may contain `/` and where it ends can't be known: pass the bare id, or drop the
+  link's `?query`. A path link whose query ends the path or stops at a `#fragment` still works, and
+  a body id value is parsed whole. Before, Notion answered 400 or 404.
 
 ## 1.7.0
 

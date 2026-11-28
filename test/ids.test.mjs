@@ -53,18 +53,36 @@ test("a link in the middle of a path keeps what follows it", () => {
   assert.equal(pathOf(`/v1/pages/${link}/`), `/v1/pages/${ID}/`);
 });
 
+const ambiguous = /this Notion link's query makes the path ambiguous; pass the bare id, or drop the link's \?query/;
+
 test("a link followed by /query is a row query once normalised", () => {
-  const path = pathOf(`/v1/data_sources/https://www.notion.so/ws/${HEX}?v=${VIEW}/query`, "POST");
+  const path = pathOf(`/v1/data_sources/https://www.notion.so/ws/${HEX}/query`, "POST");
   assert.equal(path, `/v1/data_sources/${ID}/query`);
   assert.equal(isReplayable("POST", path), true);
   assert.equal(effectiveFormat("POST", path), "values");
 });
 
+test("a link with a ?query followed by more path is refused, not guessed", () => {
+  // The link's query may hold a "/", so /query and /children could belong to it.
+  assert.throws(() => pathOf(`/v1/data_sources/https://www.notion.so/ws/${HEX}?v=${VIEW}/query`, "POST"), ambiguous);
+  assert.throws(() => pathOf(`/v1/blocks/https://app.notion.com/p/${HEX}?pvs=4/children?page_size=5`), ambiguous);
+});
+
 test("the request's own query string after a continued path is kept", () => {
   assert.equal(
-    pathOf(`/v1/blocks/https://app.notion.com/p/${HEX}?pvs=4/children?page_size=5`),
+    pathOf(`/v1/blocks/https://app.notion.com/p/${HEX}/children?page_size=5`),
     `/v1/blocks/${ID}/children?page_size=5`,
   );
+});
+
+test("a block link whose query holds '/children' before the #block id is refused, not read as the page's children", () => {
+  const link = `https://www.notion.so/ws/Page-${HEX}?utm_campaign=team/children#${HEX2}`;
+  assert.throws(() => pathOf(`/v1/blocks/${link}`), ambiguous);
+});
+
+test("a path link whose query has no '/' still works", () => {
+  assert.equal(pathOf(`/v1/pages/https://www.notion.so/Title-${HEX}?pvs=4`), `/v1/pages/${ID}`);
+  assert.equal(pathOf(`/v1/databases/https://www.notion.so/ws/${HEX}?v=x#frag`), `/v1/databases/${ID}`);
 });
 
 test("a link's query after a trailing slash doesn't reach the request", () => {
@@ -84,7 +102,6 @@ test("a dashed #fragment targets the block, not the page holding it", () => {
 });
 
 test("a path link whose query contains '/' is refused as ambiguous", () => {
-  const ambiguous = /query contains '\/', so where it ends is ambiguous; pass the bare id instead/;
   assert.throws(() => pathOf(`/v1/pages/https://www.notion.so/Db-${HEX}?utm_campaign=team/docs&p=${HEX2}`), ambiguous);
   assert.throws(() => pathOf(`/v1/blocks/https://www.notion.so/Db-${HEX}?a=b/c=d/children`), ambiguous);
 });

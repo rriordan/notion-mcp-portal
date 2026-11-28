@@ -52,16 +52,15 @@ function linkLength(text: string): number {
   }
   // The link's own query string and fragment, possibly after a trailing slash.
   const tail = /^(?:\/(?=[?#]))?(\?[^/#]*)?(?:#[^/?]*)?/.exec(text.slice(end))!;
-  end += tail[0].length;
-  // A query value may hold a "/" (utm_campaign=team/docs), so the query may not end where it
-  // seems to. If what follows still reads as query (an "=" or "&" before the next "?" or "#"),
-  // refuse rather than guess: the rest of the query, a peek's p included, would become API path.
-  if (tail[1] && /^\/[^?#]*[=&]/.test(text.slice(end))) {
+  // A query value may hold a "/" (utm_campaign=team/children), so where a link's query ends in a
+  // path can't be known: "/children" may be API path or part of the query. A query runs to the
+  // next "#" or the end, so if it holds a "/" anywhere, refuse rather than guess.
+  if (tail[1] && /^\?[^#]*\//.test(text.slice(end + tail[0].indexOf("?")))) {
     throw new Error(
-      `"${text.slice(0, end)}…": this Notion link's query contains '/', so where it ends is ambiguous; pass the bare id instead`,
+      `"${text.slice(0, end + tail[0].length)}…": this Notion link's query makes the path ambiguous; pass the bare id, or drop the link's ?query`,
     );
   }
-  return end;
+  return end + tail[0].length;
 }
 
 function normalisePath(path: string): string {
