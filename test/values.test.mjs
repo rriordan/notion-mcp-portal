@@ -95,6 +95,28 @@ test("a list keeps its cursor and drops the rest of the envelope", () => {
   assert.equal(out.results[0].props.Rank, 6);
 });
 
+test("a capped query keeps Notion's request_status", () => {
+  const request_status = { type: "incomplete", incomplete_reason: "query_result_limit_reached" };
+  const capped = { object: "list", results: [page], next_cursor: null, has_more: false, type: "page_or_data_source", request_status };
+  assert.deepEqual(valuesNotion(capped).request_status, request_status);
+  const plain = { object: "list", results: [page], next_cursor: null, has_more: false };
+  assert.equal("request_status" in valuesNotion(plain), false);
+});
+
+test("a column named __proto__ is kept", () => {
+  // JSON.parse makes "__proto__" an own key, as a real Notion reply would.
+  const properties = JSON.parse(
+    '{"__proto__":{"id":"z","type":"relation","relation":[{"id":"r1"}],"has_more":true},"Task":{"id":"title","type":"title","title":[{"type":"text","plain_text":"T"}]}}',
+  );
+  const out = valuesNotion({ ...page, properties });
+  assert.equal(Object.hasOwn(out.props, "__proto__"), true);
+  assert.deepEqual(out.props.__proto__, ["r1"]);
+  assert.equal(Object.hasOwn(out.incomplete, "__proto__"), true);
+  const json = JSON.parse(JSON.stringify(out));
+  assert.deepEqual(Object.keys(json.props), ["__proto__", "Task"]);
+  assert.equal(json.incomplete.__proto__, "z");
+});
+
 test("values is much smaller than compact for the same rows", async () => {
   const { compactNotion } = await import("../src/compact.ts");
   const list = { object: "list", results: Array(20).fill(page), has_more: false };

@@ -39,6 +39,21 @@ const GOVERNANCE: Record<string, unknown> = {
   [`GET /v1/pages/${LONG_B_ID}/markdown`]: { object: "page_markdown", markdown: "b".repeat(14_000), truncated: false },
 };
 
+// A page with Notion-hosted files (icon, files property) and an external cover, for the compact
+// file-link marker (test/format-e2e.mjs).
+const SIGNED = "https://prod-files-secure.s3.us-west-2.amazonaws.com/mock/x.png?X-Amz-Signature=mock";
+const hostedFile = (extra: object = {}) => ({ type: "file", file: { url: SIGNED, expiry_time: "2026-01-01T01:00:00.000Z" }, ...extra });
+const FILES_PAGE = {
+  object: "page",
+  id: "mock-files",
+  icon: hostedFile(),
+  cover: { type: "external", external: { url: "https://example.com/cover.png" } },
+  properties: {
+    Name: { id: "title", type: "title", title: [{ type: "text", text: { content: "Files" }, plain_text: "Files" }] },
+    Attachments: { id: "a", type: "files", files: [hostedFile({ name: "report.pdf" })] },
+  },
+};
+
 export const stats = { notionCalls: 0 };
 
 /** Calls per "METHOD path", readable through notion_request at GET /v1/mock/calls (format raw). */
@@ -172,6 +187,10 @@ export async function mockFetch(input: RequestInfo | URL, init?: RequestInit): P
   if (method === "POST" && /^\/v1\/data_sources\/mock-ds\/query$/.test(url.pathname)) {
     stats.notionCalls++;
     return listPage(TOTAL, size, cursor, row, { type: "page_or_data_source", page_or_data_source: {} });
+  }
+  if (method === "GET" && url.pathname === "/v1/pages/mock-files") {
+    stats.notionCalls++;
+    return json(FILES_PAGE);
   }
   const gov = GOVERNANCE[`${method} ${url.pathname}`];
   if (gov) {

@@ -1,8 +1,24 @@
 import { compactNotion, withHint } from "./compact.ts";
 import { valuesNotion } from "./values.ts";
 
+/** Row queries: POST /v1/data_sources/{id}/query and POST /v1/databases/{id}/query. */
+const ROW_QUERY = /^\/v1\/(data_sources|databases)\/[^/]+\/query\/?$/;
 /** POST endpoints that only read; repeating them (for an offset) changes nothing. */
-const READ_POSTS = [/^\/v1\/search\/?$/, /^\/v1\/(data_sources|databases)\/[^/]+\/query\/?$/];
+const READ_POSTS = [/^\/v1\/search\/?$/, ROW_QUERY];
+
+/**
+ * The format a reply is shaped in. Row queries default to values (a 40-property row is about a
+ * third the size of compact); everything else defaults to compact. An explicit format always wins.
+ */
+export function effectiveFormat(method: string, path: string, format?: string): string {
+  if (format !== undefined) return format;
+  return method === "POST" && ROW_QUERY.test(path.split("?")[0]) ? "values" : "compact";
+}
+
+/** fitHints key: what fit for one endpoint depends on its shaped format and its betas. */
+export function fitKey(method: string, path: string, format?: string, betas?: string[]): string {
+  return `${method} ${path.split("?")[0]} ${effectiveFormat(method, path, format)}${betas?.length ? ` ${betas.join(",")}` : ""}`;
+}
 
 /** Whether re-sending this request is safe: GET, or a POST that only reads. */
 export function isReplayable(method: string, path: string): boolean {
@@ -14,7 +30,8 @@ export function isReplayable(method: string, path: string): boolean {
  * Shape a Notion response for the model. Outside raw, a page's markdown comes back as plain
  * Markdown (not a JSON string full of \n escapes), with Notion's truncation flags kept.
  */
-export function shape(method: string, path: string, data: unknown, format?: string): unknown {
+export function shape(method: string, path: string, data: unknown, requested?: string): unknown {
+  const format = effectiveFormat(method, path, requested);
   if (format === "raw") return data;
   const d = data as { object?: string; markdown?: unknown; truncated?: unknown; unknown_block_ids?: unknown[] };
   if (d?.object === "page_markdown" && typeof d.markdown === "string") {
