@@ -4,6 +4,8 @@
 
 Fewer Notion calls per `governance_bundle`, and no call waits on Notion forever.
 
+Deployed 2026-11-28 as version `7810c8b3-fe3c-42f0-9b3c-8539025ce79f`; previous version (1.5.0) `4eb52db3-c202-46d0-b9c5-dd21691017bc`.
+
 ### Added
 
 - **`fresh`** on `governance_bundle`: read store schemas live instead of from the 5-minute
