@@ -71,6 +71,29 @@ test("a link's query after a trailing slash doesn't reach the request", () => {
   assert.equal(pathOf(`/v1/pages/https://www.notion.so/Title-${HEX}/?pvs=4#${HEX2}`), `/v1/pages/${ID}`);
 });
 
+test("a link ending in a dashed id is accepted, alone or after the title slug", () => {
+  assert.equal(pathOf(`/v1/pages/https://www.notion.so/Title-${ID}`), `/v1/pages/${ID}`);
+  assert.equal(pathOf(`/v1/pages/https://app.notion.com/p/${ID.toUpperCase()}`), `/v1/pages/${ID}`);
+  assert.equal(pathOf(`/v1/blocks/https://www.notion.so/Title-${ID}/children`), `/v1/blocks/${ID}/children`);
+});
+
+test("a dashed #fragment targets the block, not the page holding it", () => {
+  assert.equal(pathOf(`/v1/blocks/https://www.notion.so/Title-${HEX}#${ID2}/children`), `/v1/blocks/${ID2}/children`);
+  const body = { block_id: `https://www.notion.so/Title-${HEX}#${ID2}` };
+  assert.deepEqual(normaliseIds({ method: "POST", path: "/v1/comments", body }).body, { block_id: ID2 });
+});
+
+test("a path link whose query contains '/' is refused as ambiguous", () => {
+  const ambiguous = /query contains '\/', so where it ends is ambiguous; pass the bare id instead/;
+  assert.throws(() => pathOf(`/v1/pages/https://www.notion.so/Db-${HEX}?utm_campaign=team/docs&p=${HEX2}`), ambiguous);
+  assert.throws(() => pathOf(`/v1/blocks/https://www.notion.so/Db-${HEX}?a=b/c=d/children`), ambiguous);
+});
+
+test("a body link's query may contain '/' and is parsed whole", () => {
+  const body = { parent: { page_id: `https://www.notion.so/Db-${HEX}?utm_campaign=team/docs&p=${HEX2}` } };
+  assert.deepEqual(normaliseIds({ method: "POST", path: "/v1/pages", body }).body, { parent: { page_id: ID2 } });
+});
+
 test("two links in one path are both replaced", () => {
   assert.equal(
     pathOf(`/v1/pages/https://app.notion.com/p/${HEX}/properties/https://app.notion.com/p/${HEX2}`),
