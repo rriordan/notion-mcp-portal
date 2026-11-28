@@ -22,6 +22,14 @@ jobs:
       - run: cp wrangler.example.jsonc wrangler.jsonc
       - run: npm run check
       - run: npm test
+      # Shuffled order catches tests that lean on state an earlier test left
+      # behind. --test-random-seed needs Node 26.1 or later, so this step alone
+      # switches Node; the steps above stay on 22. The log prints the seed:
+      # replay it with TEST_SEED=<seed> npm run test:shuffle.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - run: npm run test:shuffle
 
   gitleaks:
     runs-on: ubuntu-latest

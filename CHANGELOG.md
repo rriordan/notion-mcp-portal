@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- CI also runs the unit tests in a shuffled order (`npm run test:shuffle`, Node 26) with a fresh
+  random seed each run, printed in the log; `TEST_SEED=<n>` replays it locally.
+
 ## 1.6.0
 
 Fewer Notion calls per `governance_bundle`, and no call waits on Notion forever.
