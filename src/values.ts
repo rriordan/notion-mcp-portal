@@ -65,17 +65,24 @@ function isEmpty(v: unknown): boolean {
 }
 
 function pageValues(page: Obj): Obj {
-  const props: Obj = {};
+  // Entries are collected into arrays and built with Object.fromEntries, which defines own
+  // properties, so a column named "__proto__" is kept (plain assignment would set the prototype).
+  const props: [string, unknown][] = [];
   // Relations with more items than Notion sent: name -> property id, so the model can fetch
   // the rest with GET /v1/pages/{page_id}/properties/{property_id}.
-  const incomplete: Obj = {};
+  const incomplete: [string, unknown][] = [];
   for (const [name, prop] of Object.entries(isObj(page.properties) ? page.properties : {})) {
     const v = propertyValue(prop);
-    if (!isEmpty(v)) props[name] = v;
-    if (isObj(prop) && prop.has_more === true) incomplete[name] = prop.id;
+    if (!isEmpty(v)) props.push([name, v]);
+    if (isObj(prop) && prop.has_more === true) incomplete.push([name, prop.id]);
   }
-  const out: Obj = { id: page.id, url: page.url, last_edited_time: page.last_edited_time, props };
-  if (Object.keys(incomplete).length) out.incomplete = incomplete;
+  const out: Obj = {
+    id: page.id,
+    url: page.url,
+    last_edited_time: page.last_edited_time,
+    props: Object.fromEntries(props),
+  };
+  if (incomplete.length) out.incomplete = Object.fromEntries(incomplete);
   if (page.in_trash === true) out.in_trash = true;
   return out;
 }
@@ -92,6 +99,9 @@ export function valuesNotion(value: unknown): unknown {
   ) {
     const out: Obj = { results: value.results.map(valuesNotion), has_more: value.has_more };
     if (value.next_cursor) out.next_cursor = value.next_cursor;
+    // Notion caps a query at 10,000 results with has_more false and flags it here
+    // ("query_result_limit_reached"); dropping it would hide a truncated scan.
+    if (value.request_status !== undefined) out.request_status = value.request_status;
     return out;
   }
   return compactNotion(value);

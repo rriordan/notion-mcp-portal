@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.7.0
+
+Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.
 
 ### Security
 
@@ -22,7 +24,9 @@
   `POST /v1/databases/{id}/query`): a 2-row query on a 40-property data source drops from 5,602 to
   about 1,950 characters, so more rows fit per reply. Pass `format: "compact"` for the old shape.
   Search, page reads and writes still default to compact, and an explicit `format` always wins.
-  The remembered `page_size` per endpoint is keyed by the format actually used.
+  The remembered `page_size` per endpoint is keyed by the format actually used. Values lists keep
+  Notion's `request_status`, so a query capped at 10,000 results still says so, and every column
+  name is kept, including `__proto__`.
 - CI also runs the unit tests in a shuffled order (`npm run test:shuffle`, Node 26) with a fresh
   random seed each run, printed in the log; `TEST_SEED=<n>` replays it locally.
 
