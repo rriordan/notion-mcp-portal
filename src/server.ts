@@ -15,6 +15,7 @@ import { BETA_FLAGS } from "./beta";
 import { hoistFilterProperties, parseBody } from "./body";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
 import { fetchFitted, withPageSize } from "./paging";
+import { checkEditGuard, requestWithRecovery } from "./recover";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
 import { SECTIONS, buildBundle, fitBundle } from "./governance";
@@ -155,9 +156,15 @@ function buildServer(env: Env): McpServer {
               "status-group-filters-2026-10-06: filter a status property by group with group_equals / group_does_not_equal " +
               "(with it, equals / does_not_equal match option names only)",
           ),
+        expect_last_edited_time: z
+          .string()
+          .optional()
+          .describe(
+            "PATCH /v1/pages/{id} or /v1/pages/{id}/markdown only: send it only if the page's last_edited_time still matches this (ISO 8601). A check, not a lock; edits within the same minute can't be told apart",
+          ),
       },
     },
-    timed("notion_request", async ({ method, path, query, body, format, offset, betas }) => {
+    timed("notion_request", async ({ method, path, query, body, format, offset, betas, expect_last_edited_time }) => {
       try {
         const replayable = isReplayable(method, path);
         const fmt = effectiveFormat(method, path, format);
@@ -166,6 +173,7 @@ function buildServer(env: Env): McpServer {
           return text(`offset is only for reads; ${method} ${path} would change Notion again. Read the result back with a GET.`, true);
         }
         const req = hoistFilterProperties({ method, path, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) });
+        await checkEditGuard(env, req, expect_last_edited_time);
         if (replayable && !offset) {
           // A long list is re-fetched with a page_size that fits, so its cursor skips nothing.
           // Remember what fit for this endpoint, so the next page is fetched right the first time.
@@ -187,8 +195,8 @@ function buildServer(env: Env): McpServer {
           }
           return text(value, false, offset, replayable);
         }
-        const data = await notionRequest(env, req);
-        return text(shape(method, path, data, fmt), false, offset, replayable);
+        const value = await requestWithRecovery(env, req, (data) => shape(method, path, data, fmt));
+        return text(value, false, offset, replayable);
       } catch (e) {
         return text(String(e instanceof Error ? e.message : e), true);
       }

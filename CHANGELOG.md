@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.10.0
+
+The server looks for a page whose create timed out, and page edits can be guarded against overwriting a newer change.
+
+### Added
+
+- **Create recovery**: when `POST /v1/pages` times out, fails on the network or gets a 502/503/504,
+  the Worker looks under the parent (data source, database or page) for a page with the same title,
+  created by the integration around the time of the call. Exactly one match is returned as the result,
+  with `recovered_after` and a `note`; otherwise the original error and class come back with what was
+  found appended. The create is never re-sent. Logged as `event: "create_recovery"`.
+- **Edit guard**: the optional `expect_last_edited_time` argument of `notion_request`, for
+  `PATCH /v1/pages/{id}` and `PATCH /v1/pages/{id}/markdown`. The page is read first, and if it was
+  last edited in a different minute the call fails with `class=conflict` and nothing is sent. A check,
+  not a lock: edits within the same minute can't be told apart.
+
 ## 1.7.0
 
 Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.

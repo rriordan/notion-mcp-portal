@@ -191,8 +191,18 @@ type CacheStatus = "hit" | "miss" | "expired" | "bypass" | "suspect";
  * One structured line per Notion call, for Workers Logs: where the time goes (Notion, retries,
  * cache). Path only (no query string, body or headers), so no token or content is logged.
  */
-function logCall(fields: Record<string, unknown>): void {
+export function logCall(fields: Record<string, unknown>): void {
   console.log({ event: "notion_call", ...fields });
+}
+
+/**
+ * Why a failed call's outcome is unknown (a write may still land), or undefined if it isn't: a
+ * reply_lost write landed (Notion sent 2xx), and any other HTTP error is final.
+ */
+export function unknownOutcome(e: unknown): "timeout" | "network" | "5xx" | undefined {
+  if (e instanceof FetchFailure) return e.cls === "reply_lost" ? undefined : e.cls;
+  const status = (e as { status?: unknown } | null)?.status;
+  return status === 502 || status === 503 || status === 504 ? "5xx" : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,11 +250,9 @@ export async function notionRequest(env: Env, opts: NotionRequest): Promise<unkn
   try {
     return await send(env, opts, url, beta, cacheKey, gen, cache);
   } catch (e) {
-    // Outcome unknown: a timeout, a network failure, or a 502/503/504. A reply_lost write landed
-    // (Notion sent 2xx), so it needs only the clear below, like any finished write.
-    const status = (e as { status?: unknown } | null)?.status;
-    const unknown = e instanceof FetchFailure ? e.cls !== "reply_lost" : status === 502 || status === 503 || status === 504;
-    if (schemaWrite && unknown) schemaSuspectUntil = Date.now() + SCHEMA_TTL_MS;
+    // Outcome unknown (see unknownOutcome). A reply_lost write landed, so it needs only the clear
+    // below, like any finished write.
+    if (schemaWrite && unknownOutcome(e)) schemaSuspectUntil = Date.now() + SCHEMA_TTL_MS;
     throw e;
   } finally {
     // A GET that overlapped this write may hold pre-write data: the bump stops one still in
@@ -448,6 +456,7 @@ Notion API notes:
   has_more is true. Use filter_properties to fit more rows per reply.
 - Other long results (such as page Markdown) end with "…[truncated … offset=N]": call again with the same
   arguments plus offset=N.
+- A page create with no usable reply is looked up for you, never re-sent: read recovered_after or the error before creating it again.
 - Only pages/databases shared with the Notion integration are visible.`;
 
 /** Request gate. Returns a Response to short-circuit, or null to continue. */
