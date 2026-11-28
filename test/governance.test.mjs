@@ -458,3 +458,155 @@ test("a stale cached Preferences schema is refreshed for every section of the re
     schemaCache.clear();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Tail protection: bounded fan-out and a bounded Preferences cursor walk
+// ---------------------------------------------------------------------------
+import { MAX_IN_FLIGHT, MAX_PREFERENCE_PAGES } from "../src/governance.ts";
+import { LONG_A_ID, LONG_B_ID } from "./fixtures/readme.ts";
+
+const EXTRA = {
+  Projects: "55555555-5555-5555-5555-555555555555",
+  Tasks: "66666666-6666-6666-6666-666666666666",
+  Notes: "77777777-7777-7777-7777-777777777777",
+};
+const storeRow = ([name, id]) =>
+  `<tr>\n<td>${name}</td>\n<td>[${name}](https://app.notion.com/p/${id.replaceAll("-", "")})</td>\n<td>\`collection://${id}\`</td>\n<td></td>\n</tr>\n`;
+// The README with three more stores, so a call can ask for 3 schemas beyond the core two.
+const WIDE_MD = README_MD.replace("</table>\n\n## Guides", `${Object.entries(EXTRA).map(storeRow).join("")}</table>\n\n## Guides`);
+const GUIDES = { "Tool Guide": GUIDE_ID, "Long Guide A": LONG_A_ID, "Long Guide B": LONG_B_ID };
+const extraDs = (id) => ({ object: "data_source", id, properties: { Name: { type: "title", title: {} } } });
+const wideRoutes = (overrides = {}) => ({
+  "GET /v1/pages/readme/markdown": { object: "page_markdown", markdown: WIDE_MD, truncated: false, unknown_block_ids: [] },
+  ...Object.fromEntries(Object.values(EXTRA).map((id) => [`GET /v1/data_sources/${id}`, extraDs(id)])),
+  ...Object.fromEntries(
+    Object.entries(GUIDES).map(([n, id]) => [`GET /v1/pages/${id}/markdown`, { object: "page_markdown", markdown: `# ${n}`, truncated: false }]),
+  ),
+  ...overrides,
+});
+const wideArgs = { scope: "Team A", schemas: Object.keys(EXTRA), guides: Object.keys(GUIDES) };
+
+/** Wraps a fake request so each call stays open for a few macrotasks; records the most open at once. */
+function tracked(request) {
+  const seen = { now: 0, peak: 0 };
+  const wrapped = async (r) => {
+    seen.peak = Math.max(seen.peak, ++seen.now);
+    try {
+      // Uneven delays, so calls finish out of order.
+      for (let i = 0; i <= r.path.length % 3; i++) await new Promise((done) => setImmediate(done));
+      return await request(r);
+    } finally {
+      seen.now--;
+    }
+  };
+  return { seen, request: wrapped };
+}
+
+test("at most MAX_IN_FLIGHT calls run at once, and the bundle is the same", async () => {
+  assert.equal(MAX_IN_FLIGHT, 4);
+  const fake = fakeNotion(wideRoutes());
+  const { seen, request } = tracked(fake.request);
+  const b = await buildBundle("readme", wideArgs, request);
+  assert.equal(seen.peak, MAX_IN_FLIGHT);
+  assert.equal(fake.calls.length, 10);
+  const expected = {
+    errors: [],
+    readme: { id: "readme", markdown: WIDE_MD },
+    activity_log_fields: compactFields(AL_DS),
+    preferences: { scope: "Team A", rows: [{ Preference: "Be brief", Strength: "Guardrail", Scope: ["Whole workspace"] }] },
+    schemas: Object.fromEntries(Object.entries(EXTRA).map(([n, id]) => [n, compactFields(extraDs(id))])),
+    guides: Object.fromEntries(Object.entries(GUIDES).map(([n, id]) => [n, { id, markdown: `# ${n}` }])),
+  };
+  assert.deepEqual(b, expected);
+  // Compared as JSON too: key order (sections, names) is part of the output.
+  assert.equal(JSON.stringify(b), JSON.stringify(expected));
+});
+
+test("failed calls give their slot back and stay isolated to their section", async () => {
+  const gone = () => {
+    throw new Error("Notion API 404 object_not_found: gone");
+  };
+  const failing = Object.fromEntries([AL_ID, ...Object.values(EXTRA)].map((id) => [`GET /v1/data_sources/${id}`, gone]));
+  const { seen, request } = tracked(fakeNotion(wideRoutes(failing)).request);
+  const b = await buildBundle("readme", wideArgs, request);
+  assert.ok(seen.peak <= MAX_IN_FLIGHT);
+  assert.deepEqual(b.errors.map((e) => e.section).sort(), ["activity_log_fields", "schemas.Notes", "schemas.Projects", "schemas.Tasks"]);
+  assert.equal(b.preferences.rows.length, 1);
+  assert.deepEqual(
+    Object.values(b.guides).map((g) => g.markdown),
+    ["# Tool Guide", "# Long Guide A", "# Long Guide B"],
+  );
+});
+
+test("the stale-cache schema retry succeeds under the limiter", async () => {
+  const stale = withOptions("Scope", "multi_select", ["Whole workspace"]);
+  const fake = fakeNotion(wideRoutes({ [`GET /v1/data_sources/${PREFS_ID}`]: (r) => (r.noCache ? PREFS_DS : stale) }));
+  const { seen, request } = tracked(fake.request);
+  const b = await buildBundle("readme", wideArgs, request);
+  assert.deepEqual(b.errors, []);
+  assert.equal(b.preferences.scope, "Team A");
+  assert.equal(schemaGets(fake.calls, PREFS_ID).length, 2);
+  assert.ok(seen.peak <= MAX_IN_FLIGHT);
+});
+
+const queryRoute = `POST /v1/data_sources/${PREFS_ID}/query`;
+const rowPage = (name, next) => ({
+  object: "list",
+  results: [page(name, "Default", ["Whole workspace"])],
+  has_more: next !== null,
+  next_cursor: next,
+});
+
+test("a repeated cursor stops the walk, keeps the rows and says so", async () => {
+  let n = 0;
+  const { request } = fakeNotion({
+    [queryRoute]: () => {
+      if (++n > 5) throw new Error("the walk did not stop");
+      return rowPage(`Row ${n}`, "same");
+    },
+  });
+  const b = await buildBundle("readme", {}, request);
+  assert.equal(n, 2);
+  assert.deepEqual(
+    b.preferences.rows.map((r) => r.Preference),
+    ["Row 1", "Row 2"],
+  );
+  assert.deepEqual(b.errors, [
+    { section: "preferences", message: "Preferences paging stopped: Notion repeated a cursor; returned the 2 rows read so far" },
+  ]);
+});
+
+test("endless pages stop at MAX_PREFERENCE_PAGES and the errors entry says so", async () => {
+  assert.equal(MAX_PREFERENCE_PAGES, 20);
+  let n = 0;
+  const { request } = fakeNotion({
+    [queryRoute]: () => {
+      if (++n > 50) throw new Error("the walk did not stop");
+      return rowPage(`Row ${n}`, `c${n}`);
+    },
+  });
+  const b = await buildBundle("readme", {}, request);
+  assert.equal(n, 20);
+  assert.equal(b.preferences.rows.length, 20);
+  assert.deepEqual(b.errors, [
+    { section: "preferences", message: "Preferences paging stopped: reached the 20-page cap; returned the 20 rows read so far" },
+  ]);
+});
+
+test("a walk that ends on the last allowed page reports nothing", async () => {
+  let n = 0;
+  const { request } = fakeNotion({
+    [queryRoute]: () => (++n, rowPage(`Row ${n}`, n < MAX_PREFERENCE_PAGES ? `c${n}` : null)),
+  });
+  const b = await buildBundle("readme", {}, request);
+  assert.equal(b.preferences.rows.length, MAX_PREFERENCE_PAGES);
+  assert.deepEqual(b.errors, []);
+});
+
+test("a failed preferences section does not also claim to return rows", async () => {
+  const { request } = fakeNotion({ [queryRoute]: () => rowPage("Row", "same") });
+  const b = await buildBundle("readme", { scope: "Nope" }, request);
+  assert.equal(b.preferences, null);
+  assert.equal(b.errors.length, 1);
+  assert.match(b.errors[0].message, /Unknown scope/);
+});

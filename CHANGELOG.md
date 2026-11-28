@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (ideas 10-12 release)
+
+### Changed
+
+- `governance_bundle` has at most 4 Notion calls in flight at once (it could start about 9), to
+  stay clear of Notion's rate limit. The reply is unchanged.
+
+### Fixed
+
+- The `governance_bundle` Preferences read can no longer loop forever: it stops if Notion repeats a
+  cursor, or after 20 pages, returns the rows read so far and says which happened in `errors`.
+
 ## 1.7.0
 
 Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.

@@ -86,14 +86,48 @@ const unrenderedNote = (what: string, ids: string[]) =>
   `Notion didn't render ${ids.length} block(s) of ${what} (not shared with the integration?): ${ids.join(", ")}`;
 
 /**
- * Fetch the README, then everything it points at in parallel. Throws only when the README can't
- * be read; every other failure is a null section plus an entry in `errors` (always the first key).
+ * Notion calls one bundle may have in flight. Tail protection: a bundle with every schema and guide
+ * asked for would otherwise start about 9 at once, against Notion's per-integration rate limit.
+ */
+export const MAX_IN_FLIGHT = 4;
+/**
+ * Preferences pages (100 rows each) one bundle reads. Tail protection: with a cursor bug the walk
+ * would loop forever, spending the rate limit.
+ */
+export const MAX_PREFERENCE_PAGES = 20;
+
+/**
+ * `fn` with at most `max` calls running; the rest start in the order they were made. A slot is held
+ * only while `fn` itself runs, so a follow-up call chained on a result can't deadlock.
+ */
+function limit<A, R>(fn: (arg: A) => Promise<R>, max: number): (arg: A) => Promise<R> {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async (arg) => {
+    if (active < max) active++;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await fn(arg);
+    } finally {
+      // Hand the slot straight to the next in line, so a new call can't take it first.
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
+/**
+ * Fetch the README, then everything it points at in parallel (at most MAX_IN_FLIGHT calls at a
+ * time). Throws only when the README can't be read; every other failure is a null section plus an
+ * entry in `errors` (always the first key).
  */
 export async function buildBundle(
   readmeId: string,
   input: BundleInput,
-  request: (r: NotionRequest) => Promise<unknown>,
+  send: (r: NotionRequest) => Promise<unknown>,
 ): Promise<Bundle> {
+  const request = limit(send, MAX_IN_FLIGHT);
   // Rules (README, guides) are always read live. Store schemas may come from the schema cache
   // unless `fresh`; duplicate schema reads within this call share one request (single-flight,
   // scoped to the call so no promise outlives the request that started it).
@@ -164,7 +198,10 @@ export async function buildBundle(
     const id = must(resolveStore(markdown, PREFERENCES));
     const queryAll = async () => {
       const rows: PreferenceRow[] = [];
+      const seen = new Set<string>();
       let cursor: string | undefined;
+      let stopped: string | null = null;
+      let pages = 0;
       do {
         const page = (await request(preferencesRequest(id, scope, cursor))) as Query;
         for (const r of page?.results ?? []) {
@@ -176,13 +213,22 @@ export async function buildBundle(
           rows.push(row as PreferenceRow);
         }
         cursor = page?.has_more && page.next_cursor ? page.next_cursor : undefined;
-      } while (cursor);
-      return rows;
+        pages++;
+        // Tail protection: stop, keeping what was read, rather than loop or throw.
+        if (cursor && seen.has(cursor)) stopped = "Notion repeated a cursor";
+        else if (cursor && pages >= MAX_PREFERENCE_PAGES) stopped = `reached the ${MAX_PREFERENCE_PAGES}-page cap`;
+        if (cursor) seen.add(cursor);
+      } while (cursor && !stopped);
+      return { rows, stopped };
     };
     // The schema read (for scope validation, with its stale-cache retry: see `schema`) and the
     // query run in parallel.
-    const [ds, rows] = await Promise.all([schema(`/v1/data_sources/${id}`), queryAll()]);
+    const [ds, { rows, stopped }] = await Promise.all([schema(`/v1/data_sources/${id}`), queryAll()]);
     checkPreferences(ds, scope);
+    // Reported only once the section is known to be returned: a failed one has no rows to speak of.
+    if (stopped) {
+      errors.push({ section: "preferences", message: `Preferences paging stopped: ${stopped}; returned the ${rows.length} rows read so far` });
+    }
     return { scope, rows };
   }
 
