@@ -32,10 +32,11 @@ test("an unknown path or the wrong method matches nothing", () => {
   assert.equal(findOperation("GET", "/v1/search"), undefined);
 });
 
-test("a path that fits more than one template is undefined", () => {
+test("an exact template beats a {parameter} template that also fits", () => {
   const ids = OPS.filter((o) => o.method === "GET" && (o.path === "/v1/users/me" || o.path === "/v1/users/{user_id}"));
   assert.equal(ids.length, 2);
-  assert.equal(findOperation("GET", "/v1/users/me"), undefined);
+  assert.equal(findOperation("GET", "/v1/users/me"), "get-self");
+  assert.equal(findOperation("GET", "/v1/users/me?x=1"), "get-self");
   assert.equal(findOperation("GET", `/v1/users/${DASHED}`), "get-user");
 });
 
@@ -56,18 +57,22 @@ async function errorFor(request, status, code) {
   assert.fail("expected an error");
 }
 
-const HINT = /For the exact body schema/;
+const HINT = /For this endpoint's parameters and body schema/;
 
 test("a 400 validation_error names the operation_id to look up", async () => {
   const message = await errorFor({ method: "PATCH", path: `/v1/pages/${UNDASHED}`, body: { x: 1 } }, 400, "validation_error");
   assert.match(message, /^Notion API 400 validation_error: body\.x should be not present/);
-  assert.match(message, / For the exact body schema, call notion_find_endpoints with operation_id=patch-page\.$/);
+  assert.match(message, / For this endpoint's parameters and body schema, call notion_find_endpoints with operation_id=patch-page\.$/);
+});
+
+test("the hint also covers endpoints without a body, and exact paths", async () => {
+  assert.match(await errorFor({ method: "GET", path: "/v1/comments?block_id=b" }, 400, "validation_error"), /operation_id=retrieve-a-comment\.$/);
+  assert.match(await errorFor({ method: "GET", path: "/v1/users/me" }, 400, "validation_error"), /operation_id=get-self\.$/);
 });
 
 test("no schema hint for another code, another status, or no single matching operation", async () => {
   const patch = { method: "PATCH", path: `/v1/pages/${DASHED}`, body: {} };
   assert.doesNotMatch(await errorFor(patch, 400, "invalid_json"), HINT);
   assert.doesNotMatch(await errorFor(patch, 404, "validation_error"), HINT);
-  assert.doesNotMatch(await errorFor({ method: "GET", path: "/v1/users/me" }, 400, "validation_error"), HINT);
   assert.doesNotMatch(await errorFor({ method: "POST", path: "/v1/nothing", body: {} }, 400, "validation_error"), HINT);
 });

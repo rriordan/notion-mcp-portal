@@ -31,11 +31,14 @@ const ROUTES = OPS.map((op) => ({ op, re: new RegExp("^" + op.path.replace(/\{[^
 
 /**
  * The operationId whose template matches a concrete path (/v1/pages/0b1f-… is /v1/pages/{page_id}),
- * ignoring any query string. Undefined when none matches or more than one does (/v1/users/me also
- * fits /v1/users/{user_id}).
+ * ignoring any query string. A template without a {parameter} that matches exactly wins
+ * (/v1/users/me is its own operation, though it also fits /v1/users/{user_id}); otherwise
+ * undefined when none matches or more than one does.
  */
 export function findOperation(method: string, path: string): string | undefined {
   const p = path.split("?")[0];
   const found = ROUTES.filter((r) => r.op.method === method.toUpperCase() && r.re.test(p));
+  const exact = found.filter((r) => !r.op.path.includes("{"));
+  if (exact.length === 1) return exact[0].op.operationId;
   return found.length === 1 ? found[0].op.operationId : undefined;
 }

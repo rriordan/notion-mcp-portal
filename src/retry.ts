@@ -2,7 +2,7 @@
  * Retry and error wording for calls to Notion.
  *
  *  - 429: Notion refused the call before running it, so it is safe to repeat for any method.
- *    Wait as long as Retry-After says, or without a usable header as long as the error body's
+ *    Wait as long as Retry-After says (0: at once), or without a usable header as long as the error body's
  *    additional_data.retry_after says (else 1 s), capped, up to MAX_RETRIES times.
  *  - 500/502/503/504/529 and network failures: the call may or may not have run. Repeat only
  *    requests that change nothing (idempotent); a write is reported, never re-sent. The backoff
@@ -21,6 +21,8 @@ const MAX_WAIT_S = 10; // one wait
 const MAX_TOTAL_WAIT_S = 20; // all waits in one call
 /** Replies that don't say whether the call ran. Notion doesn't document 529, so it counts as one. */
 const RETRY_5XX: readonly number[] = [500, 502, 503, 504, 529];
+/** True for a reply that doesn't say whether the call ran (retried for reads; see notion.ts for schema writes). */
+export const isUncertainStatus = (status: unknown): boolean => typeof status === "number" && RETRY_5XX.includes(status);
 /** Longest wait for a 429 body that the attempt didn't already read. */
 const MAX_PEEK_MS = 2_000;
 
@@ -115,13 +117,34 @@ function bodyRetryAfter(body: string): number {
 }
 
 /**
- * How long a 429 asks us to wait, in seconds (capped): the Retry-After header (a number; an HTTP
- * date is rare from Notion and counts as unusable), else the error body's retry_after, else 1.
+ * The Retry-After header as seconds when it is a number >= 0 (0 means retry at once), else NaN.
+ * A missing, empty or non-numeric header (an HTTP date is rare from Notion) is unusable.
+ */
+function headerSeconds(header: string | null): number {
+  if (header === null || header.trim() === "") return NaN;
+  const n = Number(header);
+  return Number.isFinite(n) && n >= 0 ? n : NaN;
+}
+
+/**
+ * How long a 429 asks us to wait, in seconds (capped): a usable Retry-After header, else the error
+ * body's retry_after, else 1.
  */
 export function retryAfterSeconds(header: string | null, body = ""): number {
-  let n = Number(header);
-  if (!isWait(n)) n = bodyRetryAfter(body);
-  return isWait(n) ? Math.min(n, MAX_WAIT_S) : 1;
+  const h = headerSeconds(header);
+  if (!Number.isNaN(h)) return Math.min(h, MAX_WAIT_S);
+  const b = bodyRetryAfter(body);
+  return isWait(b) ? Math.min(b, MAX_WAIT_S) : 1;
+}
+
+/**
+ * The retry advice a final 429 passes on, in seconds as text: a usable header, else the body's
+ * retry_after, else the raw header (or null without one).
+ */
+export function retryAdvice(header: string | null, body = ""): string | null {
+  if (!Number.isNaN(headerSeconds(header))) return header!.trim();
+  const b = bodyRetryAfter(body);
+  return isWait(b) ? String(b) : header;
 }
 
 /** The decoded body of a Response whose attempt already read it (see timedFetch in notion.ts). */
@@ -206,7 +229,7 @@ export async function fetchWithRetry(
       if (res.status === 429 && !last) {
         const header = res.headers.get("Retry-After");
         // The body matters only without a usable header, so it is only looked at then.
-        const body = isWait(Number(header)) ? "" : await peekBody(res, Math.min(MAX_PEEK_MS, opts.timeoutMs || MAX_PEEK_MS));
+        const body = !Number.isNaN(headerSeconds(header)) ? "" : await peekBody(res, Math.min(MAX_PEEK_MS, opts.timeoutMs || MAX_PEEK_MS));
         const wait = retryAfterSeconds(header, body);
         if (waited + wait <= MAX_TOTAL_WAIT_S) {
           waited += wait;

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { notionRequest, READ_TIMEOUT_MS, resetSchemaStateForTests, responseText, SCHEMA_TTL_MS, schemaCache, timedFetch, timeoutFor, WRITE_TIMEOUT_MS } from "../src/notion.ts";
-import { classify, errorTag, fetchWithRetry, MAX_RETRIES, retryAfterSeconds } from "../src/retry.ts";
+import { classify, errorTag, fetchWithRetry, isUncertainStatus, MAX_RETRIES, retryAdvice, retryAfterSeconds } from "../src/retry.ts";
 
 const res = (status, headers = {}) => new Response("{}", { status, headers });
 /** doFetch that plays back `steps` (a Response or an Error each), and counts calls. */
@@ -89,11 +89,32 @@ async function waitsAfter(first) {
 test("a 429 without a usable Retry-After waits for the body's retry_after, exactly", async () => {
   assert.deepEqual(await waitsAfter(limited(4)), [4000]);
   assert.deepEqual(await waitsAfter(limited(4, { "Retry-After": "soon" })), [4000]);
-  assert.deepEqual(await waitsAfter(limited(2.5, { "Retry-After": "0" })), [2500]);
+  assert.deepEqual(await waitsAfter(limited(2.5, { "Retry-After": "" })), [2500]);
+  assert.deepEqual(await waitsAfter(limited(2.5, { "Retry-After": "-1" })), [2500]);
 });
 
 test("the Retry-After header wins over the body's retry_after", async () => {
   assert.deepEqual(await waitsAfter(limited(7, { "Retry-After": "2" })), [2000]);
+});
+
+test("Retry-After: 0 retries at once, wins over the body, and leaves the wait budget alone", async () => {
+  assert.equal(retryAfterSeconds("0", JSON.stringify({ additional_data: { retry_after: 120 } })), 0);
+  waits.length = 0;
+  let calls = 0;
+  const out = await fetchWithRetry(async () => (calls++, limited(120, { "Retry-After": "0" })), { idempotent: true, sleep });
+  assert.equal(out.res.status, 429);
+  assert.equal(calls, MAX_RETRIES + 1, "all retries used: a 0 wait never exhausts the 20 s budget");
+  assert.deepEqual(waits, [0, 0, 0]);
+});
+
+test("retryAdvice: a usable header, else the body's retry_after, else the raw header", () => {
+  const body = JSON.stringify({ additional_data: { retry_after: 6 } });
+  assert.equal(retryAdvice("3", body), "3");
+  assert.equal(retryAdvice("0", body), "0");
+  assert.equal(retryAdvice(null, body), "6");
+  assert.equal(retryAdvice("soon", body), "6");
+  assert.equal(retryAdvice("soon", "{}"), "soon");
+  assert.equal(retryAdvice(null, "not json"), null);
 });
 
 test("a missing or invalid body retry_after waits 1 s", async () => {
@@ -262,7 +283,7 @@ test("a 429 whose body stalls is retried as a 429 for a write, not reported as a
     },
   );
   assert.equal(calls, 2);
-  assert.deepEqual(waits, [1000], "slept per Retry-After (0 falls back to 1 s), not a timeout");
+  assert.deepEqual(waits, [0], "slept per Retry-After (0: at once), not a timeout");
 });
 
 test("a 503 whose body stalls is retried for a read and surfaces as upstream for a write", async () => {
@@ -339,6 +360,60 @@ test("a schema write that times out keeps the schema cache off for SCHEMA_TTL_MS
   }
 });
 
+test("isUncertainStatus is the retried 5xx list", () => {
+  for (const s of [500, 502, 503, 504, 529]) assert.equal(isUncertainStatus(s), true, String(s));
+  for (const s of [501, 429, 400, 200, "500", undefined]) assert.equal(isUncertainStatus(s), false, String(s));
+});
+
+test("a schema write that gets a 500 or 529 starts the suspect window", async () => {
+  const env = { NOTION_TOKEN: "t", NOTION_TIMEOUT_MS: "20" };
+  for (const status of [500, 529]) {
+    resetSchemaStateForTests();
+    try {
+      const logged = await withFetch(
+        (u, init) =>
+          Promise.resolve(
+            init.method === "PATCH"
+              ? new Response(JSON.stringify({ code: "internal_server_error", message: "oops" }), { status })
+              : new Response(JSON.stringify({ id: "ds" }), { status: 200 }),
+          ),
+        async () => {
+          await assert.rejects(
+            notionRequest(env, { method: "PATCH", path: "/v1/data_sources/ds", body: { properties: { Tag: { select: {} } } } }),
+            new RegExp(`^Error: Notion API ${status}`),
+          );
+          await notionRequest(env, { method: "GET", path: "/v1/data_sources/ds" });
+          assert.equal(schemaCache.size, 0, `${status}: nothing cached`);
+        },
+      );
+      assert.deepEqual(logged.filter((l) => l.method === "GET").map((l) => l.cache), ["suspect"], String(status));
+    } finally {
+      resetSchemaStateForTests();
+    }
+  }
+});
+
+test("a final 429 keeps the body's retry_after in its tag when the header is unusable", async () => {
+  const env = { NOTION_TOKEN: "t", NOTION_TIMEOUT_MS: "200" };
+  const realSetTimeout = globalThis.setTimeout;
+  // Make fetchWithRetry's default sleep instant, so the test doesn't wait out the real seconds.
+  globalThis.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, ms >= 1000 ? 0 : ms, ...a);
+  try {
+    for (const headers of [{}, { "Retry-After": "soon" }]) {
+      await withFetch(
+        async () => limited(4, headers),
+        () =>
+          assert.rejects(notionRequest(env, { method: "GET", path: "/v1/users" }), (e) => {
+            assert.match(e.message, /class=rate_limited; retryable; retry_after=4s\]/);
+            return true;
+          }),
+      );
+    }
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
 test("a 429 whose body fails mid-way is retried as a 429 for a write, not a network error", async () => {
   waits.length = 0;
   let calls = 0;
@@ -362,7 +437,7 @@ test("a 429 whose body fails mid-way is retried as a 429 for a write, not a netw
     },
   );
   assert.equal(calls, 2);
-  assert.deepEqual(waits, [1000], "slept per Retry-After, not reported as network or timeout");
+  assert.deepEqual(waits, [0], "slept per Retry-After, not reported as network or timeout");
 });
 
 test("a noCache read in the suspect window doesn't store the old schema past the window", async () => {
@@ -455,7 +530,7 @@ test("a 429 whose headers arrive just before the deadline is retried as a 429, n
     Date.now = realNow;
   }
   assert.equal(calls, 2);
-  assert.deepEqual(waits, [1000], "slept per Retry-After, not a timeout");
+  assert.deepEqual(waits, [0], "slept per Retry-After, not a timeout");
 });
 
 test("a body is decoded once: timedFetch returns headers only and carries the text", async () => {
