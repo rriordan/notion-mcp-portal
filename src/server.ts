@@ -18,7 +18,7 @@ import { fetchFitted, withPageSize } from "./paging";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
 import { SECTIONS, buildBundle, fitBundle } from "./governance";
-import { isReplayable, shape } from "./shape";
+import { effectiveFormat, fitKey, isReplayable, shape } from "./shape";
 import { timed } from "./timing";
 
 export type { Env };
@@ -132,10 +132,13 @@ function buildServer(env: Env): McpServer {
           .enum(["compact", "values", "raw"])
           .optional()
           .describe(
-            "compact (default): nulls, ids of properties and options, and rich-text formatting removed; rich text as plain text. " +
+            "Default: values for row queries (POST /v1/data_sources/{id}/query, /v1/databases/{id}/query), compact for everything else. " +
+              "compact: nulls, ids of properties and options, and rich-text formatting removed; rich text as plain text; " +
+              "a Notion-hosted file's signed link is replaced by a marker (use raw for the link). " +
               "values: each page as { id, url, last_edited_time, props: { Name: value } }, empty properties and page metadata left out, " +
               "formulas and rollups as their computed values; best for reading rows. A page's \"incomplete\" maps relation names " +
-              "to property ids whose remaining items come from GET /v1/pages/{id}/properties/{property_id}. raw: Notion's full JSON (exact annotations, option ids)",
+              "to property ids whose remaining items come from GET /v1/pages/{id}/properties/{property_id}. " +
+              "Pass compact on a row query for the full page objects. raw: Notion's full JSON (exact annotations, option ids, file links)",
           ),
         offset: z
           .number()
@@ -157,6 +160,7 @@ function buildServer(env: Env): McpServer {
     timed("notion_request", async ({ method, path, query, body, format, offset, betas }) => {
       try {
         const replayable = isReplayable(method, path);
+        const fmt = effectiveFormat(method, path, format);
         // An offset re-sends the request; never do that for a write (it would run twice).
         if (offset && !replayable) {
           return text(`offset is only for reads; ${method} ${path} would change Notion again. Read the result back with a GET.`, true);
@@ -165,7 +169,7 @@ function buildServer(env: Env): McpServer {
         if (replayable && !offset) {
           // A long list is re-fetched with a page_size that fits, so its cursor skips nothing.
           // Remember what fit for this endpoint, so the next page is fetched right the first time.
-          const key = `${method} ${path.split("?")[0]} ${format ?? ""}${betas?.length ? ` ${betas.join(",")}` : ""}`;
+          const key = fitKey(method, path, fmt, betas);
           const asked = Number((req.body as { page_size?: unknown } | undefined)?.page_size ?? req.query?.page_size ?? 100);
           const hint = fitHints.get(key);
           const startSize = hint && hint < asked ? hint : undefined;
@@ -174,7 +178,7 @@ function buildServer(env: Env): McpServer {
               const r = n === undefined ? req : withPageSize(req, n);
               return r ? notionRequest(env, r) : null;
             },
-            (data) => shape(method, path, data, format),
+            (data) => shape(method, path, data, fmt),
             { startSize },
           );
           if (fitted) {
@@ -184,7 +188,7 @@ function buildServer(env: Env): McpServer {
           return text(value, false, offset, replayable);
         }
         const data = await notionRequest(env, req);
-        return text(shape(method, path, data, format), false, offset, replayable);
+        return text(shape(method, path, data, fmt), false, offset, replayable);
       } catch (e) {
         return text(String(e instanceof Error ? e.message : e), true);
       }

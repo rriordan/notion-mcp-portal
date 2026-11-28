@@ -438,11 +438,14 @@ Notion API notes:
   (get data source ids from GET /v1/databases/{database_id} -> data_sources[]).
 - For readable page content prefer GET /v1/pages/{id}/markdown; edit it with PATCH /v1/pages/{id}/markdown.
 - List endpoints paginate: pass start_cursor from next_cursor while has_more is true (page_size max 100).
+- Row queries return format "values" by default; pass format "compact" for the full page objects. Other
+  endpoints default to compact, where a Notion-hosted file's signed link is replaced by a marker: use format
+  "raw" when you need the link.
 - Return only the properties you need: query { filter_properties: ["Name", "Status"] } (names or ids)
-  on data source queries and page reads. With format "values" this is the cheapest way to read rows.
+  on data source queries and page reads. With the default "values" this is the cheapest way to read rows.
 - A list too long for one reply is fetched again with a smaller page_size, so you still get whole rows and a
   next_cursor that skips nothing (page_size_reduced_to says what was used). Keep following next_cursor while
-  has_more is true. Use format "values" or filter_properties to fit more rows per reply.
+  has_more is true. Use filter_properties to fit more rows per reply.
 - Other long results (such as page Markdown) end with "…[truncated … offset=N]": call again with the same
   arguments plus offset=N.
 - Only pages/databases shared with the Notion integration are visible.`;

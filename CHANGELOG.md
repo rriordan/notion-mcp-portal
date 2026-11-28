@@ -8,8 +8,21 @@
   pulled in by `@modelcontextprotocol/sdk`, to clear 7 Dependabot alerts. Neither package is in
   the deployed Worker bundle, so the live server was never exposed and no deploy is needed.
 
+### Added
+
+- **File-link marker in compact output**: a Notion-hosted file (`{ type: "file", file: { url,
+  expiry_time } }`, in icons, covers, files properties and file/image blocks) now reads
+  `file: "Notion-hosted file; signed link left out (expires hourly). Use format raw for the link."`;
+  `name` and `caption` stay, and external and `file_upload` files are unchanged. Use `format: "raw"`
+  for the link.
+
 ### Changed
 
+- **Row queries default to `format: "values"`** (`POST /v1/data_sources/{id}/query` and
+  `POST /v1/databases/{id}/query`): a 2-row query on a 40-property data source drops from 5,602 to
+  about 1,950 characters, so more rows fit per reply. Pass `format: "compact"` for the old shape.
+  Search, page reads and writes still default to compact, and an explicit `format` always wins.
+  The remembered `page_size` per endpoint is keyed by the format actually used.
 - CI also runs the unit tests in a shuffled order (`npm run test:shuffle`, Node 26) with a fresh
   random seed each run, printed in the log; `TEST_SEED=<n>` replays it locally.
 

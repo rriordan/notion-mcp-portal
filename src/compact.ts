@@ -6,7 +6,11 @@
  *  - rich-text arrays -> plain text (links as [text](url))
  *  - { object: "user", id } -> id
  *  - select/status/multi_select options { id, name, color } -> name
+ *  - Notion-hosted files { type: "file", file: { url, expiry_time } } -> file: a short marker. The signed
+ *    link expires hourly and is long; sibling keys (name, caption) stay. External and file_upload
+ *    objects are left as they are. Use format raw for the link.
  */
+export const FILE_MARKER = "Notion-hosted file; signed link left out (expires hourly). Use format raw for the link.";
 const DROP_KEYS = new Set(["request_id"]);
 const FALSE_FLAGS = new Set(["in_trash", "is_archived", "is_locked", "archived"]);
 const RICH_TEXT_KEYS = new Set(["title", "rich_text", "caption", "description"]);
@@ -30,6 +34,11 @@ function isBareUser(v: Obj): boolean {
   return v.object === "user" && Object.keys(v).every((k) => k === "object" || k === "id");
 }
 
+/** A Notion-hosted file object: { type: "file", file: { url, expiry_time } }. */
+function isHostedFile(v: Obj): boolean {
+  return v.type === "file" && isObj(v.file) && typeof v.file.url === "string";
+}
+
 export function compactNotion(value: unknown): unknown {
   if (Array.isArray(value)) {
     if (isRichText(value)) return richTextToString(value);
@@ -39,9 +48,14 @@ export function compactNotion(value: unknown): unknown {
   if (isBareUser(value)) return value.id;
   if (isOption(value)) return value.name;
 
+  const hosted = isHostedFile(value);
   const out: Obj = {};
   for (const [key, v] of Object.entries(value)) {
     if (v === null || DROP_KEYS.has(key)) continue;
+    if (hosted && key === "file") {
+      out[key] = FILE_MARKER;
+      continue;
+    }
     if (FALSE_FLAGS.has(key) && v === false) continue;
     if (key === "properties" && isObj(v)) {
       // Each property drops its id (an opaque short code); names identify properties.
