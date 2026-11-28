@@ -26,6 +26,62 @@ test("a string that isn't JSON is rejected with a clear message", () => {
   assert.throws(() => parseBody("not json"), /body must be a JSON object/);
 });
 
+// Some clients stringify nested parts of the body ({ "filter": "{\"property\":...}" }) and
+// Notion answers 400 validation_error. Strings at keys where Notion never takes a string are
+// parsed; every other string is left alone.
+test("a string filter and string sorts on a query body become an object and an array", () => {
+  const body = { filter: JSON.stringify({ property: "Status", select: { equals: "Done" } }), sorts: '[{"property":"Date","direction":"descending"}]', page_size: 5 };
+  assert.deepEqual(parseBody(body), {
+    filter: { property: "Status", select: { equals: "Done" } },
+    sorts: [{ property: "Date", direction: "descending" }],
+    page_size: 5,
+  });
+  assert.equal(typeof body.filter, "string", "the caller's object is not mutated");
+});
+
+test("a string children on a block append becomes an array", () => {
+  const children = [{ type: "paragraph", paragraph: { rich_text: [{ text: { content: "hi" } }] } }];
+  assert.deepEqual(parseBody({ children: JSON.stringify(children) }), { children });
+});
+
+test("a string and inside an object filter becomes an array", () => {
+  const and = [{ property: "A", checkbox: { equals: true } }];
+  assert.deepEqual(parseBody({ filter: { and: JSON.stringify(and) } }), { filter: { and } });
+});
+
+test("a string properties on a page create becomes an object", () => {
+  const properties = { Name: { title: [{ text: { content: "x" } }] } };
+  assert.deepEqual(parseBody({ parent: { data_source_id: "d" }, properties: JSON.stringify(properties) }), { parent: { data_source_id: "d" }, properties });
+});
+
+test("rich_text text.content that looks like JSON stays a string", () => {
+  const body = { children: [{ type: "paragraph", paragraph: { rich_text: [{ text: { content: '{"a":1}' } }] } }] };
+  assert.deepEqual(parseBody(body), body);
+  assert.equal(parseBody(body), body);
+});
+
+test("a filter equals value that looks like JSON stays a string", () => {
+  const body = { filter: { property: "Code", rich_text: { equals: "[1,2]" } } };
+  assert.equal(parseBody(body), body);
+});
+
+test("invalid JSON at an allowlisted key stays a string, no throw", () => {
+  const body = { filter: "{not json", sorts: "[oops" };
+  assert.deepEqual(parseBody(body), { filter: "{not json", sorts: "[oops" });
+});
+
+test("a nested filter encoded twice is unwrapped; a quoted plain title string is not", () => {
+  const filter = { property: "Status", select: { equals: "Done" } };
+  assert.deepEqual(parseBody({ filter: JSON.stringify(JSON.stringify(filter)) }), { filter });
+  const body = { title: '"Quoted"' };
+  assert.equal(parseBody(body), body);
+});
+
+test("a top-level string body with a nested string filter has both layers unwrapped", () => {
+  const filter = { property: "Status", select: { equals: "Done" } };
+  assert.deepEqual(parseBody(JSON.stringify({ filter: JSON.stringify(filter) })), { filter });
+});
+
 // Regression test: an agent sent filter_properties in a data source query's body and Notion
 // answered "400 validation_error: body.filter_properties should be not present". Notion only
 // takes it in the query string, so the server moves it there.

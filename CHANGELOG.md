@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (ideas 10-12 release)
+
+### Fixed
+
+- **Stringified parts of a body are unwrapped**: some clients send nested parts of
+  `notion_request`'s body as JSON strings (`{ "filter": "{\"property\":...}" }`), which Notion
+  rejected with 400 validation_error. A string is now parsed only at keys where Notion never
+  takes a string (`filter`, `sorts`, `and`, `or`, `properties`, `children`, `parent`, `icon`,
+  `cover`, `title`, `rich_text`, `description`, `caption`) and only when it parses to an object
+  or array. Page text, URLs, names, Markdown and filter values stay as sent; a string that
+  doesn't parse is passed on so Notion's error names the field.
+
 ## 1.7.0
 
 Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.

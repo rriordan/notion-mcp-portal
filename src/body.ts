@@ -14,7 +14,58 @@ export function parseBody(body: unknown): unknown {
     }
   }
   if (typeof value === "string") throw new Error("body must be a JSON object (got a string)");
-  return value;
+  return unwrapNested(value, 0);
+}
+
+/**
+ * Some clients also stringify parts of the body, e.g. { "filter": "{\"property\":...}" } or
+ * { "children": "[...]" }, and Notion answers "400 validation_error: body.filter should be an
+ * object". Only keys where Notion never accepts a string are parsed, so page text (content),
+ * url, name, markdown and filter values like equals: "{x}" stay strings even when they look
+ * like JSON.
+ */
+const JSON_ONLY_KEYS = new Set([
+  "filter", "sorts", "and", "or", "properties", "children", "parent",
+  "icon", "cover", "title", "rich_text", "description", "caption",
+]);
+const MAX_DEPTH = 20;
+
+/** Parses a JSON-looking string (up to three layers) to an object or array; otherwise undefined. */
+function parseNested(s: string): object | undefined {
+  let value: unknown = s;
+  for (let i = 0; i < 3 && typeof value === "string"; i++) {
+    const t = value.trim();
+    // A leading quote is a further encoding layer; the end result must still be an object or array.
+    if (!/^[{["]/.test(t)) return undefined;
+    try {
+      value = JSON.parse(t);
+    } catch {
+      // Left as the string: Notion's own error then names the field.
+      return undefined;
+    }
+  }
+  return value !== null && typeof value === "object" ? value : undefined;
+}
+
+/** Returns value itself when nothing inside changed, else a copy; never mutates the input. */
+function unwrapNested(value: unknown, depth: number): unknown {
+  if (depth >= MAX_DEPTH || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    let out: unknown[] | undefined;
+    value.forEach((item, i) => {
+      const next = unwrapNested(item, depth + 1);
+      if (next !== item) (out ??= value.slice())[i] = next;
+    });
+    return out ?? value;
+  }
+  let out: Record<string, unknown> | undefined;
+  for (const [key, item] of Object.entries(value)) {
+    let next: unknown = item;
+    if (typeof item === "string" && JSON_ONLY_KEYS.has(key)) next = parseNested(item) ?? item;
+    next = unwrapNested(next, depth + 1);
+    if (next !== item) (out ??= { ...value })[key] = next;
+  }
+  return out ?? value;
 }
 
 type Scalar = string | number | boolean;
