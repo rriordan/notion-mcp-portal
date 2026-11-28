@@ -89,6 +89,38 @@ test("a select option description that looks like JSON stays a string", () => {
   assert.equal(parseBody(body), body);
 });
 
+// Matching key names at every depth kept hitting plain-string fields (description, then a
+// views API chart caption), so only top-level keys and and/or/filter inside filter unwrap.
+test("a chart view configuration.caption that looks like JSON stays a string", () => {
+  const body = { data_source_id: "d", type: "chart", configuration: { type: "chart", caption: "[2025, 2026]" } };
+  assert.equal(parseBody(body), body);
+});
+
+test("a string children nested inside a block stays a string", () => {
+  const body = { children: [{ type: "toggle", toggle: { rich_text: [], children: '[{"type":"paragraph"}]' } }] };
+  assert.equal(parseBody(body), body);
+});
+
+test("a string title inside a property value stays a string", () => {
+  const body = { properties: { Name: { title: '[{"text":{"content":"x"}}]' } } };
+  assert.equal(parseBody(body), body);
+});
+
+test("a string or inside a filter and a string filter inside and/or still unwrap", () => {
+  const or = [{ property: "A", checkbox: { equals: true } }];
+  const inner = { property: "B", checkbox: { equals: false } };
+  assert.deepEqual(
+    parseBody({ filter: { and: [{ or: JSON.stringify(or) }, { filter: JSON.stringify(inner) }] } }),
+    { filter: { and: [{ or }, { filter: inner }] } },
+  );
+  assert.deepEqual(parseBody({ filter: JSON.stringify({ or: JSON.stringify(or) }) }), { filter: { or } });
+});
+
+test("and/or strings outside the filter subtree stay strings", () => {
+  const body = { properties: { Flags: { rich_text: [{ text: { content: "x" } }] } }, and: '["a"]', or: '{"b":1}' };
+  assert.equal(parseBody(body), body);
+});
+
 test("a top-level string body with a nested string filter has both layers unwrapped", () => {
   const filter = { property: "Status", select: { equals: "Done" } };
   assert.deepEqual(parseBody(JSON.stringify({ filter: JSON.stringify(filter) })), { filter });

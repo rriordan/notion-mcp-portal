@@ -14,22 +14,22 @@ export function parseBody(body: unknown): unknown {
     }
   }
   if (typeof value === "string") throw new Error("body must be a JSON object (got a string)");
-  return unwrapNested(value, 0);
+  return unwrapNested(value);
 }
 
 /**
  * Some clients also stringify parts of the body, e.g. { "filter": "{\"property\":...}" } or
  * { "children": "[...]" }, and Notion answers "400 validation_error: body.filter should be an
- * object". Only keys where Notion never accepts a string are parsed, so page text (content),
- * url, name, markdown and filter values like equals: "{x}" stay strings even when they look
- * like JSON. description is left out: Notion takes it as plain text on a data source property
- * and on select, multi-select and status options, so a stringified database description
- * (a rich-text array) is not unwrapped.
+ * object". A string is parsed in only two places:
+ * - at the top level of the body, for the keys in TOP_LEVEL_KEYS;
+ * - anywhere inside the filter subtree, for and, or and filter (compound filters).
+ * Nothing else is unwrapped at depth. Matching key names at every depth kept hitting fields
+ * Notion takes as plain text (property and option descriptions, a views API chart
+ * configuration.caption), so rich_text, caption, description, nested children, property
+ * values and filter values like equals: "[1,2]" all stay as sent.
  */
-const JSON_ONLY_KEYS = new Set([
-  "filter", "sorts", "and", "or", "properties", "children", "parent",
-  "icon", "cover", "title", "rich_text", "caption",
-]);
+const TOP_LEVEL_KEYS = new Set(["filter", "sorts", "properties", "children", "parent", "icon", "cover", "title"]);
+const FILTER_KEYS = new Set(["and", "or", "filter"]);
 const MAX_DEPTH = 20;
 
 /** Parses a JSON-looking string (up to three layers) to an object or array; otherwise undefined. */
@@ -49,13 +49,26 @@ function parseNested(s: string): object | undefined {
   return value !== null && typeof value === "object" ? value : undefined;
 }
 
-/** Returns value itself when nothing inside changed, else a copy; never mutates the input. */
-function unwrapNested(value: unknown, depth: number): unknown {
+/** Top level only. Returns value itself when nothing changed, else a copy; never mutates the input. */
+function unwrapNested(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  let out: Record<string, unknown> | undefined;
+  for (const [key, item] of Object.entries(value)) {
+    let next: unknown = item;
+    if (typeof item === "string" && TOP_LEVEL_KEYS.has(key)) next = parseNested(item) ?? item;
+    if (key === "filter") next = unwrapFilter(next, 0);
+    if (next !== item) (out ??= { ...value })[key] = next;
+  }
+  return out ?? value;
+}
+
+/** Inside a filter: parses string and, or and filter at any depth; same copy rules. */
+function unwrapFilter(value: unknown, depth: number): unknown {
   if (depth >= MAX_DEPTH || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
     let out: unknown[] | undefined;
     value.forEach((item, i) => {
-      const next = unwrapNested(item, depth + 1);
+      const next = unwrapFilter(item, depth + 1);
       if (next !== item) (out ??= value.slice())[i] = next;
     });
     return out ?? value;
@@ -63,8 +76,8 @@ function unwrapNested(value: unknown, depth: number): unknown {
   let out: Record<string, unknown> | undefined;
   for (const [key, item] of Object.entries(value)) {
     let next: unknown = item;
-    if (typeof item === "string" && JSON_ONLY_KEYS.has(key)) next = parseNested(item) ?? item;
-    next = unwrapNested(next, depth + 1);
+    if (typeof item === "string" && FILTER_KEYS.has(key)) next = parseNested(item) ?? item;
+    next = unwrapFilter(next, depth + 1);
     if (next !== item) (out ??= { ...value })[key] = next;
   }
   return out ?? value;

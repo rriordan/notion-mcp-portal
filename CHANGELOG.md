@@ -6,12 +6,13 @@
 
 - **Stringified parts of a body are unwrapped**: some clients send nested parts of
   `notion_request`'s body as JSON strings (`{ "filter": "{\"property\":...}" }`), which Notion
-  rejected with 400 validation_error. A string is now parsed only at keys where Notion never
-  takes a string (`filter`, `sorts`, `and`, `or`, `properties`, `children`, `parent`, `icon`,
-  `cover`, `title`, `rich_text`, `caption`) and only when it parses to an object or array.
-  Page text, URLs, names, Markdown, filter values and descriptions (plain text on data source
-  properties and select options) stay as sent; a string that doesn't parse is passed on so
-  Notion's error names the field.
+  rejected with 400 validation_error. A string is now parsed in two places only: at the top
+  level of the body for `filter`, `sorts`, `properties`, `children`, `parent`, `icon`, `cover`
+  and `title`, and anywhere inside `filter` for `and`, `or` and `filter` (compound filters).
+  It must parse to an object or array. Nothing else is unwrapped at depth, so page text,
+  `rich_text`, captions (including a chart view's `configuration.caption`), descriptions,
+  nested `children`, property values and filter values stay as sent; a string that doesn't
+  parse is passed on so Notion's error names the field.
 
 ## 1.7.0
 
