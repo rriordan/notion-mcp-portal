@@ -10,7 +10,9 @@
 ### Fixed
 
 - The `governance_bundle` Preferences read can no longer loop forever: it stops if Notion repeats a
-  cursor, or after 20 pages, returns the rows read so far and says which happened in `errors`.
+  cursor, or after 20 pages, returns the rows read so far and says in `errors` which happened, how
+  many rows were read, and whether they are in the reply (rows too long for one reply, or moved to
+  `pending`, are said to be left out).
 
 ## 1.7.0
 

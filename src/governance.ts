@@ -96,6 +96,26 @@ export const MAX_IN_FLIGHT = 4;
  */
 export const MAX_PREFERENCE_PAGES = 20;
 
+/** Why a Preferences walk stopped early and how many rows it had read. */
+type PagingStop = { stopped: string; read: number };
+/** What fitBundle did with the preferences section the rows belong to. */
+type RowsFate = "returned" | "dropped" | "pending";
+/**
+ * The paging `errors` entry, keyed to why it stopped, so fitBundle can reword it once it knows
+ * whether the rows made it into the reply. Kept off the entry itself so the output is unchanged.
+ */
+const pagingStops = new WeakMap<object, PagingStop>();
+const pagingMessage = ({ stopped, read }: PagingStop, fate: RowsFate) => {
+  const n = read.toLocaleString("en-US");
+  const what =
+    fate === "returned"
+      ? `returned the ${n} rows read`
+      : fate === "dropped"
+        ? "the rows were left out because the reply was over its size cap"
+        : "the rows were left out of this reply to keep it under its size cap (the call in pending returns them)";
+  return `Preferences paging stopped: ${stopped} after reading ${n} rows; ${what}`;
+};
+
 /**
  * `fn` with at most `max` calls running; the rest start in the order they were made. A slot is held
  * only while `fn` itself runs, so a follow-up call chained on a result can't deadlock.
@@ -227,7 +247,10 @@ export async function buildBundle(
     checkPreferences(ds, scope);
     // Reported only once the section is known to be returned: a failed one has no rows to speak of.
     if (stopped) {
-      errors.push({ section: "preferences", message: `Preferences paging stopped: ${stopped}; returned the ${rows.length} rows read so far` });
+      const paging = { stopped, read: rows.length };
+      const entry = { section: "preferences", message: pagingMessage(paging, "returned") };
+      pagingStops.set(entry, paging);
+      errors.push(entry);
     }
     return { scope, rows };
   }
@@ -338,8 +361,18 @@ export function fitBundle(bundle: Bundle, scope?: string, fresh?: boolean, budge
     items.push({ kind: "guides", name, value: over ? null : v });
   }
 
+  // The paging entry must say where the rows went in this reply, so it is reworded per candidate.
+  const prefs = items.find((it) => it.kind === "sections" && it.name === "preferences");
+  const errorsFor = (keep: Set<Item>) => {
+    const fate: RowsFate = !prefs || prefs.value === null ? "dropped" : keep.has(prefs) ? "returned" : "pending";
+    return errors.map((e) => {
+      const paging = pagingStops.get(e);
+      return paging ? { section: e.section, message: pagingMessage(paging, fate) } : e;
+    });
+  };
+
   const build = (keep: Set<Item>): Bundle => {
-    const out: Record<string, unknown> = { errors };
+    const out: Record<string, unknown> = { errors: errorsFor(keep) };
     const left: Item[] = [];
     for (const it of items) {
       if (!keep.has(it)) left.push(it);

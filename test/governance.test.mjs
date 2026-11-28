@@ -572,8 +572,10 @@ test("a repeated cursor stops the walk, keeps the rows and says so", async () =>
     ["Row 1", "Row 2"],
   );
   assert.deepEqual(b.errors, [
-    { section: "preferences", message: "Preferences paging stopped: Notion repeated a cursor; returned the 2 rows read so far" },
+    { section: "preferences", message: "Preferences paging stopped: Notion repeated a cursor after reading 2 rows; returned the 2 rows read" },
   ]);
+  // A reply under the cap is untouched by fitBundle, so the message stays true.
+  assert.deepEqual(fitBundle(b).errors, b.errors);
 });
 
 test("endless pages stop at MAX_PREFERENCE_PAGES and the errors entry says so", async () => {
@@ -589,7 +591,47 @@ test("endless pages stop at MAX_PREFERENCE_PAGES and the errors entry says so", 
   assert.equal(n, 20);
   assert.equal(b.preferences.rows.length, 20);
   assert.deepEqual(b.errors, [
-    { section: "preferences", message: "Preferences paging stopped: reached the 20-page cap; returned the 20 rows read so far" },
+    { section: "preferences", message: "Preferences paging stopped: reached the 20-page cap after reading 20 rows; returned the 20 rows read" },
+  ]);
+});
+
+const fullPage = (n, next) => ({
+  object: "list",
+  results: Array.from({ length: 100 }, (_, i) => page(`Preference ${n}.${i} ${"x".repeat(40)}`, "Default", ["Whole workspace"])),
+  has_more: next !== null,
+  next_cursor: next,
+});
+
+test("capped rows too long for any reply: the paging entry says they were left out", async () => {
+  let n = 0;
+  const { request } = fakeNotion({ [queryRoute]: () => (++n, fullPage(n, `c${n}`)) });
+  const out = fitBundle(await buildBundle("readme", {}, request));
+  assert.equal(n, 20);
+  assert.equal(out.preferences, null);
+  assert.equal(Object.keys(out)[0], "errors");
+  assert.equal(
+    out.errors[0].message,
+    "Preferences paging stopped: reached the 20-page cap after reading 2,000 rows; the rows were left out because the reply was over its size cap",
+  );
+  assert.equal(out.errors[1].section, "preferences");
+  assert.match(out.errors[1].message, /too long for one reply/);
+  assert.equal(out.errors.length, 2);
+});
+
+test("capped rows moved to pending: the paging entry says they weren't in this reply", async () => {
+  // 200 long rows: the section fits a reply on its own, but not alongside the rest.
+  let n = 0;
+  const { request } = fakeNotion({ [queryRoute]: () => (++n, fullPage(n, "same")) });
+  const b = await buildBundle("readme", { scope: "Team A" }, request);
+  const out = fitBundle(b, "Team A", undefined, JSON.stringify(b).length - 1);
+  assert.ok(!("preferences" in out));
+  assert.deepEqual(out.pending, { sections: ["preferences"], scope: "Team A" });
+  assert.deepEqual(out.errors, [
+    {
+      section: "preferences",
+      message:
+        "Preferences paging stopped: Notion repeated a cursor after reading 200 rows; the rows were left out of this reply to keep it under its size cap (the call in pending returns them)",
+    },
   ]);
 });
 
