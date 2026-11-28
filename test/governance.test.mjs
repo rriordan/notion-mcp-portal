@@ -635,6 +635,61 @@ test("capped rows moved to pending: the paging entry says they weren't in this r
   ]);
 });
 
+// Codex's reproduction: Preferences alone fits the cap, but not with the README notes and the
+// paging entry, and both come back on every replay. Pending would repeat itself forever.
+const blockId = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+const unrenderedReadme = (count) => ({
+  "GET /v1/pages/readme/markdown": {
+    object: "page_markdown",
+    markdown: README_MD,
+    truncated: false,
+    unknown_block_ids: Array.from({ length: count }, (_, i) => blockId(i)),
+  },
+});
+
+test("Preferences that can't fit beside the warnings that recur get the direct-query fallback, not pending", async () => {
+  let n = 0;
+  const { request } = fakeNotion({ ...unrenderedReadme(26), [queryRoute]: () => (++n, fullPage(n, "same")) });
+  const args = { sections: ["preferences"], scope: "Team A" };
+  const b = await buildBundle("readme", args, request);
+  assert.equal(b.preferences.rows.length, 200);
+  const budget = JSON.stringify(b).length - 1;
+  // Precondition: the section alone passes the per-item check.
+  assert.ok(JSON.stringify(b.preferences).length + 1_000 <= budget);
+  const out = fitBundle(b, args.scope, undefined, budget);
+  assert.ok(JSON.stringify(out).length <= budget);
+  assert.ok(!("pending" in out), "no pending: the replay would be identical");
+  assert.equal(out.preferences, null);
+  const prefsErrors = out.errors.filter((e) => e.section === "preferences");
+  assert.equal(
+    prefsErrors[0].message,
+    "Preferences paging stopped: Notion repeated a cursor after reading 200 rows; the rows were left out because the reply was over its size cap",
+  );
+  assert.match(prefsErrors[1].message, /Read it with notion_request on the Preferences store \(POST \/v1\/data_sources\/\{id\}\/query\)/);
+  assert.equal(out.errors.filter((e) => e.section === "readme").length, 1, "the README note is still reported");
+});
+
+test("following pending never returns the same pending", async () => {
+  // Every core section asked for, with the recurring README note and paging entry: each reply
+  // either returns something new or gives up; it never hands back the arguments it was called with.
+  for (const blocks of [0, 26, 60]) {
+    let n = 0;
+    const { request } = fakeNotion({ ...unrenderedReadme(blocks), [queryRoute]: () => (++n, fullPage(n, "same")) });
+    const first = await buildBundle("readme", { scope: "Team A" }, request);
+    const budget = JSON.stringify(first.preferences).length + 1_100;
+    let args = { scope: "Team A" };
+    for (let round = 0; ; round++) {
+      assert.ok(round < 5, `blocks=${blocks}: pending did not converge`);
+      n = 0;
+      const out = fitBundle(await buildBundle("readme", args, request), args.scope, undefined, budget);
+      assert.ok(JSON.stringify(out).length <= budget);
+      if (!out.pending) break;
+      assert.notDeepEqual(out.pending, args);
+      args = out.pending;
+    }
+  }
+});
+
 test("a walk that ends on the last allowed page reports nothing", async () => {
   let n = 0;
   const { request } = fakeNotion({

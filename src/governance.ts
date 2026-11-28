@@ -317,7 +317,10 @@ const FIT_SLACK = 1_000;
  * in first, then schemas, then guides, each in the order asked for; an item that doesn't fit is
  * skipped (later, smaller ones still go in) and listed in `pending`, which is exactly the
  * arguments of the follow-up call. An item too long for any reply would stay pending forever,
- * so it becomes null plus an `errors` entry naming the notion_request call that reads it.
+ * so it becomes null plus an `errors` entry naming the notion_request call that reads it. So does
+ * one that can't fit beside the warnings its follow-up would raise again, and so does whatever a
+ * reply that returns nothing new would leave pending: following `pending` never gets the same
+ * `pending` back.
  * `fresh: true` carries into `pending`, so the follow-up reads schemas live too.
  */
 export function fitBundle(bundle: Bundle, scope?: string, fresh?: boolean, budget = MAX_TEXT): Bundle {
@@ -325,51 +328,61 @@ export function fitBundle(bundle: Bundle, scope?: string, fresh?: boolean, budge
   if (size(bundle) <= budget) return bundle;
 
   const errors = [...bundle.errors];
-  const tooLong = (v: unknown) => size(v) + FIT_SLACK > budget;
-  const giveUp = (section: string, what: string, v: unknown, read: string) =>
-    errors.push({ section, message: `${what} is ${size(v)} chars, too long for one reply. Read it with notion_request ${read}` });
   const pageRead = (id: string) => `GET /v1/pages/${id}/markdown and follow its offset marker.`;
 
   type Item = { kind: "sections" | "schemas" | "guides"; name: string; value: unknown };
+  /** The `errors` section an item reports under. */
+  const sectionOf = (it: Item) => (it.kind === "sections" ? it.name : `${it.kind}.${it.name}`);
+  /** How to read an item directly, for when it can't come back in any reply. */
+  const fallback = (it: Item): [what: string, read: string] => {
+    const v = it.value as { id?: string; data_source_id?: string };
+    if (it.kind === "guides") return [`Guide "${it.name}"`, pageRead(String(v.id))];
+    if (it.kind === "schemas") return [`Schema "${it.name}"`, `GET /v1/data_sources/${v.data_source_id}`];
+    if (it.name === "readme") return ["The README", pageRead(String(v.id))];
+    if (it.name === "preferences") return [it.name, `on the ${PREFERENCES} store (POST /v1/data_sources/{id}/query).`];
+    return [it.name, `GET /v1/data_sources/${v.data_source_id}`];
+  };
+  /** Null the item, with an `errors` entry naming the notion_request call that reads it. */
+  const giveUp = (it: Item, why = "too long for one reply") => {
+    const [what, read] = fallback(it);
+    errors.push({ section: sectionOf(it), message: `${what} is ${size(it.value)} chars, ${why}. Read it with notion_request ${read}` });
+    it.value = it.name === "readme" && it.kind === "sections" ? { id: (it.value as { id: string }).id, markdown: null } : null;
+  };
+
   const items: Item[] = [];
-  if (bundle.readme) {
-    let readme = bundle.readme;
-    if (tooLong(readme)) {
-      giveUp("readme", "The README", readme, pageRead(readme.id));
-      readme = { id: readme.id, markdown: null };
-    }
-    items.push({ kind: "sections", name: "readme", value: readme });
-  }
+  if (bundle.readme) items.push({ kind: "sections", name: "readme", value: bundle.readme });
   for (const name of ["activity_log_fields", "preferences"] as const) {
-    if (!(name in bundle)) continue;
-    let value = bundle[name] ?? null;
-    if (value && tooLong(value)) {
-      const read = "data_source_id" in value ? `GET /v1/data_sources/${value.data_source_id}` : `on the ${PREFERENCES} store (POST /v1/data_sources/{id}/query).`;
-      giveUp(name, name, value, read);
-      value = null;
-    }
-    items.push({ kind: "sections", name, value });
+    if (name in bundle) items.push({ kind: "sections", name, value: bundle[name] ?? null });
   }
-  for (const [name, v] of Object.entries(bundle.schemas ?? {})) {
-    const over = v && tooLong(v);
-    if (over) giveUp(`schemas.${name}`, `Schema "${name}"`, v, `GET /v1/data_sources/${v.data_source_id}`);
-    items.push({ kind: "schemas", name, value: over ? null : v });
-  }
-  for (const [name, v] of Object.entries(bundle.guides ?? {})) {
-    const over = v && tooLong(v);
-    if (over) giveUp(`guides.${name}`, `Guide "${name}"`, v, pageRead(v.id));
-    items.push({ kind: "guides", name, value: over ? null : v });
-  }
+  for (const [name, v] of Object.entries(bundle.schemas ?? {})) items.push({ kind: "schemas", name, value: v });
+  for (const [name, v] of Object.entries(bundle.guides ?? {})) items.push({ kind: "guides", name, value: v });
+  /** Given up, failed, or a README reduced to its id: a few chars the caller needs, always kept. */
+  const isNull = (it: Item) => it.value === null || (it.name === "readme" && (it.value as { markdown: unknown }).markdown === null);
+  for (const it of items) if (!isNull(it) && size(it.value) + FIT_SLACK > budget) giveUp(it);
 
   // The paging entry must say where the rows went in this reply, so it is reworded per candidate.
   const prefs = items.find((it) => it.kind === "sections" && it.name === "preferences");
+  const worded = (e: Bundle["errors"][number], fate: RowsFate) => {
+    const paging = pagingStops.get(e);
+    return paging ? { section: e.section, message: pagingMessage(paging, fate) } : e;
+  };
   const errorsFor = (keep: Set<Item>) => {
     const fate: RowsFate = !prefs || prefs.value === null ? "dropped" : keep.has(prefs) ? "returned" : "pending";
-    return errors.map((e) => {
-      const paging = pagingStops.get(e);
-      return paging ? { section: e.section, message: pagingMessage(paging, fate) } : e;
-    });
+    return errors.map((e) => worded(e, fate));
   };
+
+  // A pending item comes back on the follow-up call with the warnings that call will raise again:
+  // the README's (it is read every time) and its own (a truncated guide, the Preferences paging
+  // entry). If it can't fit beside those even alone, pending would hand back the same arguments
+  // forever, so it gets the direct-read fallback now.
+  const REPLAY_WHY = "too long for one reply beside the warnings that come back with it";
+  for (const it of items) {
+    if (isNull(it)) continue;
+    const own = sectionOf(it);
+    const replayErrors = errors.filter((e) => e.section === "readme" || e.section === own).map((e) => worded(e, "returned"));
+    const placed = it.kind === "sections" ? { [it.name]: it.value } : { [it.kind]: { [it.name]: it.value } };
+    if (size({ errors: replayErrors, ...placed }) > budget) giveUp(it, REPLAY_WHY);
+  }
 
   const build = (keep: Set<Item>): Bundle => {
     const out: Record<string, unknown> = { errors: errorsFor(keep) };
@@ -393,12 +406,17 @@ export function fitBundle(bundle: Bundle, scope?: string, fresh?: boolean, budge
     return out as unknown as Bundle;
   };
 
-  // A null (failed or given-up) item is a few chars and says something the caller needs: always kept.
-  const keep = new Set(items.filter((it) => it.value === null));
-  for (const it of items) {
-    if (keep.has(it)) continue;
-    keep.add(it);
-    if (size(build(keep)) > budget) keep.delete(it);
+  for (;;) {
+    const keep = new Set(items.filter(isNull));
+    for (const it of items) {
+      if (keep.has(it)) continue;
+      keep.add(it);
+      if (size(build(keep)) > budget) keep.delete(it);
+    }
+    // A reply that returns nothing new would make its pending the call it answers, word for word,
+    // so following pending would never end. Give up on the first item left over, then refill.
+    const left = items.filter((it) => !keep.has(it));
+    if (!left.length || items.some((it) => keep.has(it) && !isNull(it))) return build(keep);
+    giveUp(left[0], REPLAY_WHY);
   }
-  return build(keep);
 }

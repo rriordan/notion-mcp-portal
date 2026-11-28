@@ -13,6 +13,10 @@
   cursor, or after 20 pages, returns the rows read so far and says in `errors` which happened, how
   many rows were read, and whether they are in the reply (rows too long for one reply, or moved to
   `pending`, are said to be left out).
+- Following `governance_bundle`'s `pending` can no longer return the same `pending` forever. A
+  section that can't fit beside the warnings its follow-up call would raise again (the README's
+  unrendered-block or truncation notes, the Preferences paging entry) now comes back null with an
+  `errors` entry saying how to read it with `notion_request`, as an oversized section already did.
 
 ## 1.7.0
 
