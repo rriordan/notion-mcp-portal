@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Security
+
+- Bumped the transitive `hono` (4.13.14 to 4.13.23) and `@hono/node-server` (2.1.5 to 2.1.11),
+  pulled in by `@modelcontextprotocol/sdk`, to clear 7 Dependabot alerts. Neither package is in
+  the deployed Worker bundle, so the live server was never exposed and no deploy is needed.
+
 ### Changed
 
 - CI also runs the unit tests in a shuffled order (`npm run test:shuffle`, Node 26) with a fresh
