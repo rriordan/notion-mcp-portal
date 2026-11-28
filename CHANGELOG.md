@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (ideas 10-12 release)
+
+### Added
+
+- **Notion links where an id goes**: `notion_request` accepts a pasted Notion link
+  (`notion.so`, `www.notion.so`, `app.notion.com`, `notion.site` and its subdomains) anywhere in
+  the path, and as the value of `page_id`, `database_id`, `data_source_id` or `block_id` at any
+  depth in the body, and sends the dashed id. A peek link's `p` wins over the page behind it, a
+  block link's `#fragment` wins under `/v1/blocks/` and in `block_id`, and `v` is ignored. A Notion
+  link with no id is refused before anything is sent. Before, Notion answered 400 or 404.
+
 ## 1.7.0
 
 Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.
