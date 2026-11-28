@@ -74,9 +74,11 @@ export type Spec = {
   };
 };
 
-const versionRoutes: { method: string; re: RegExp; version: string }[] = (() => {
-  const s = spec as unknown as Spec;
-  const routes: { method: string; re: RegExp; version: string }[] = [];
+type VersionRoute = { method: string; re: RegExp; version: string };
+
+/** One route per operation, in spec order, with the version its Notion-Version parameter defaults to. */
+export function buildVersionRoutes(s: Spec): VersionRoute[] {
+  const routes: VersionRoute[] = [];
   for (const [path, ops] of Object.entries(s.paths)) {
     const re = new RegExp("^" + path.replace(/\{[^}]+\}/g, "[^/]+") + "$");
     for (const [method, op] of Object.entries(ops)) {
@@ -94,11 +96,14 @@ const versionRoutes: { method: string; re: RegExp; version: string }[] = (() => 
     }
   }
   return routes;
-})();
+}
 
-function notionVersionFor(method: string, path: string): string {
+const versionRoutes = buildVersionRoutes(spec as unknown as Spec);
+
+/** The first matching route's version, else the default. */
+export function notionVersionFor(method: string, path: string, routes: VersionRoute[] = versionRoutes): string {
   return (
-    versionRoutes.find((r) => r.method === method && r.re.test(path))?.version ??
+    routes.find((r) => r.method === method && r.re.test(path))?.version ??
     DEFAULT_NOTION_VERSION
   );
 }

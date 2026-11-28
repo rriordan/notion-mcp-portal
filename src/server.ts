@@ -15,6 +15,7 @@ import { BETA_FLAGS } from "./beta";
 import { hoistFilterProperties, parseBody } from "./body";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
 import { fetchFitted, withPageSize } from "./paging";
+import { describeOperation } from "./resolve";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
 import { SECTIONS, buildBundle, fitBundle } from "./governance";
@@ -51,21 +52,6 @@ const OPS: Op[] = Object.entries(S.paths).flatMap(([path, ops]) =>
     })),
 );
 
-/** Resolve local $refs (depth-limited) so the model sees concrete schemas. */
-function resolveRefs(node: unknown, depth = 0): unknown {
-  if (depth > 8 || node === null || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((n) => resolveRefs(n, depth + 1));
-  const obj = node as Record<string, unknown>;
-  if (typeof obj.$ref === "string" && obj.$ref.startsWith("#/")) {
-    const target = obj.$ref
-      .slice(2)
-      .split("/")
-      .reduce<unknown>((acc, key) => (acc as Record<string, unknown> | undefined)?.[key], S);
-    return resolveRefs(target, depth + 1);
-  }
-  return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, resolveRefs(v, depth + 1)]));
-}
-
 const QueryScalar = z.union([z.string(), z.number(), z.boolean()]);
 
 function buildServer(env: Env): McpServer {
@@ -88,13 +74,7 @@ function buildServer(env: Env): McpServer {
         const op = OPS.find((o) => o.operationId === operation_id);
         if (!op) return text(`No endpoint with operationId "${operation_id}"`, true);
         const raw = op.raw as { parameters?: unknown; requestBody?: unknown };
-        return text({
-          method: op.method,
-          path: op.path,
-          summary: op.summary,
-          parameters: resolveRefs(raw.parameters),
-          requestBody: resolveRefs(raw.requestBody),
-        });
+        return text(describeOperation(S, { method: op.method, path: op.path, summary: op.summary }, raw));
       }
       const words = (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
       const scored = OPS.map((o) => {
