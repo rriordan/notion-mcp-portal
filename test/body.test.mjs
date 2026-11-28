@@ -77,6 +77,18 @@ test("a nested filter encoded twice is unwrapped; a quoted plain title string is
   assert.equal(parseBody(body), body);
 });
 
+// Notion takes description as plain text on a data source property (PATCH /v1/data_sources/{id})
+// and on select, multi-select and status options, so a description that looks like JSON is text.
+test("a data source property description that looks like JSON stays a string", () => {
+  const body = { properties: { Entry: { description: '{"label":"Summary"}' } } };
+  assert.equal(parseBody(body), body);
+});
+
+test("a select option description that looks like JSON stays a string", () => {
+  const body = { properties: { Type: { select: { options: [{ name: "A", color: "red", description: '["x","y"]' }] } } } };
+  assert.equal(parseBody(body), body);
+});
+
 test("a top-level string body with a nested string filter has both layers unwrapped", () => {
   const filter = { property: "Status", select: { equals: "Done" } };
   assert.deepEqual(parseBody(JSON.stringify({ filter: JSON.stringify(filter) })), { filter });

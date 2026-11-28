@@ -22,11 +22,13 @@ export function parseBody(body: unknown): unknown {
  * { "children": "[...]" }, and Notion answers "400 validation_error: body.filter should be an
  * object". Only keys where Notion never accepts a string are parsed, so page text (content),
  * url, name, markdown and filter values like equals: "{x}" stay strings even when they look
- * like JSON.
+ * like JSON. description is left out: Notion takes it as plain text on a data source property
+ * and on select, multi-select and status options, so a stringified database description
+ * (a rich-text array) is not unwrapped.
  */
 const JSON_ONLY_KEYS = new Set([
   "filter", "sorts", "and", "or", "properties", "children", "parent",
-  "icon", "cover", "title", "rich_text", "description", "caption",
+  "icon", "cover", "title", "rich_text", "caption",
 ]);
 const MAX_DEPTH = 20;
 
