@@ -409,11 +409,17 @@ export function fitBundle(bundle: Bundle, scope?: string, fresh?: boolean, budge
 
   /** Fallbacks can push a reply of nulls past the cap; shorten the longest messages so it fits. */
   const capErrors = (out: Bundle): Bundle => {
-    for (let over = size(out) - budget; over > 0; over = size(out) - budget) {
+    for (let over = size(out) - budget; over > 0 && out.errors.length; ) {
       const e = out.errors.reduce((m, x) => (x.message.length > m.message.length ? x : m));
-      if (e.message.length <= 40) break;
       const i = out.errors.indexOf(e);
       out.errors[i] = { ...e, message: `${e.message.slice(0, Math.max(40, e.message.length - over - 1))}…` };
+      const next = size(out) - budget;
+      // Each pass must shrink the reply; when it can't (names alone fill it), stop.
+      if (next >= over) {
+        out.errors[i] = e;
+        break;
+      }
+      over = next;
     }
     return out;
   };

@@ -732,3 +732,10 @@ test("fitBundle: a README fallback added while fitting doesn't count as a recurr
   assert.equal(out.readme.markdown, null);
   assert.ok(out.guides?.A === undefined || out.guides.A !== null, "A is returned or pending, not given up");
 });
+
+test("fitBundle: shortening messages stops when it can't shrink the reply", () => {
+  const name = x(5200);
+  const b = { errors: [{ section: "readme", message: x(41) }], guides: { [name]: guide(10) } };
+  const out = fitBundle(b, undefined, undefined, BUDGET);
+  assert.ok(Array.isArray(out.errors));
+});
