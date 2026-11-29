@@ -66,7 +66,17 @@ function linkLength(text: string): number {
       `"${text.slice(0, end + tail[0].length)}…": this Notion link's query makes the path ambiguous; pass the bare id, or drop the link's ?query`,
     );
   }
-  return end + tail[0].length;
+  const len = end + tail[0].length;
+  const ambiguous = (why: string) =>
+    new Error(`"${text.slice(0, len)}…": ${why}; pass the bare id, and API parameters in the query argument`);
+  // A "?" right after the #fragment belongs to the fragment; it isn't a block id, so don't guess.
+  if (tail[0].includes("#") && text[len] === "?") throw ambiguous("this Notion link's #fragment runs into a ?query");
+  // An API parameter in the link's query (pasting a link over an id in /v1/pages/<id>?filter_properties=…)
+  // would be dropped with the link's own query.
+  if (tail[1] && /[?&](filter_properties|page_size|start_cursor)=/.test(tail[1])) {
+    throw ambiguous("this Notion link's query holds an API parameter");
+  }
+  return len;
 }
 
 function normalisePath(path: string): string {
@@ -97,7 +107,8 @@ function normaliseBody(value: unknown, key = ""): unknown {
   if (!value || typeof value !== "object") return value;
   let changed = false;
   const entries = Object.entries(value).map(([k, v]) => {
-    const next = normaliseBody(v, k);
+    // metadata is a free-form map (POST /v1/sessions): its values are the caller's, not ids.
+    const next = k === "metadata" ? v : normaliseBody(v, k);
     if (next !== v) changed = true;
     return [k, next] as const;
   });

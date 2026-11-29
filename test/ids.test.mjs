@@ -196,3 +196,15 @@ test("a workspace slug that ends in an id is skipped for the page segment after 
 test("a non-Notion URL in the path passes through even with a slash in its query", () => {
   assert.equal(pathOf("/v1/pages/https://example.com/?utm=team/docs"), "/v1/pages/https://example.com/?utm=team/docs");
 });
+
+test("a fragment that runs into a ?query, or an API parameter in a link's query, is refused", () => {
+  assert.throws(() => pathOf(`/v1/blocks/https://www.notion.so/Page-${HEX}#${HEX2}?section=summary`, "DELETE"), /#fragment runs into a \?query/);
+  assert.throws(() => pathOf(`/v1/pages/https://www.notion.so/Page-${HEX}?filter_properties=title`), /API parameter/);
+  assert.equal(pathOf(`/v1/pages/https://www.notion.so/Page-${HEX}?pvs=4`), `/v1/pages/${ID}`);
+});
+
+test("metadata values are left as the caller sent them", () => {
+  const link = `https://www.notion.so/Page-${HEX}`;
+  const req = { method: "POST", path: "/v1/sessions", body: { metadata: { page_id: link, block_id: "https://www.notion.so/no-id" } } };
+  assert.equal(normaliseIds(req), req);
+});

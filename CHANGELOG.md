@@ -16,6 +16,9 @@
   a query value may contain `/` and where it ends can't be known: pass the bare id, or drop the
   link's `?query`. A path link whose query ends the path or stops at a `#fragment` still works, and
   a body id value is parsed whole. Before, Notion answered 400 or 404.
+- A path link is also refused when its query holds an API parameter (`filter_properties`, `page_size`,
+  `start_cursor`) or its `#fragment` runs into a `?query`, and values under `metadata` (`POST /v1/sessions`)
+  are never changed.
 
 ## 1.10.0
 
