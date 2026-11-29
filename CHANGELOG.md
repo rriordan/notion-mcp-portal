@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased (planned 1.12.0)
+## 1.12.0
+
+Stringified body parts are unwrapped, a pasted Notion link works where an id goes, and `governance_bundle`'s fan-out and Preferences paging are bounded.
 
 ### Changed
 
@@ -17,6 +19,28 @@
   section that can't fit beside the warnings its follow-up call would raise again (the README's
   unrendered-block or truncation notes, the Preferences paging entry) now comes back null with an
   `errors` entry saying how to read it with `notion_request`, as an oversized section already did.
+
+## 1.11.0
+
+The server looks for a page whose create timed out, and page edits can be guarded against overwriting a newer change.
+
+Deployed 2026-11-29 as version `3909056c-956f-4916-aedd-f18e6b0efa1c`; previous version (1.10.0) `749e4848-ad43-4916-895c-b21766f23167`.
+
+### Added
+
+- **Create recovery**: when `POST /v1/pages` times out, fails on the network or gets a 5xx (500/502/503/504/529),
+  the Worker looks under the parent (data source, database or page) for a page with the same title,
+  created by the integration around the time of the call (a database through its one data source).
+  Exactly one match, made in the minute of the call or later, is returned as the result, with
+  `recovered_after` and a `note`; a match from the minute before, or one whose creator couldn't be
+  checked, is only named as a candidate. Otherwise the original error and class come back with what
+  was found appended. The lookup gives up after 12 s, and the create is never re-sent. Logged as
+  `event: "create_recovery"`.
+- **Edit guard**: the optional `expect_last_edited_time` argument of `notion_request`, for
+  `PATCH /v1/pages/{id}` and `PATCH /v1/pages/{id}/markdown`. The page is read first, and if it was
+  last edited in a different minute the call fails with `class=conflict` and nothing is sent. It is
+  checked again before a re-send after a 429. A check, not a lock: edits within the same minute can't
+  be told apart.
 
 ## 1.10.0
 
