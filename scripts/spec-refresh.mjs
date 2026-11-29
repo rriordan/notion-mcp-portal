@@ -91,6 +91,13 @@ export async function run(argv, { root, fetchImpl = globalThis.fetch, log = cons
       return drift ? 1 : 0;
     }
 
+    // Imported schemas are Notion's latest version's, so their header has to say that version.
+    if (lock.latest_versions.length && !lock.latest_versions.includes(policy.importedVersion)) {
+      throw new Error(
+        `Notion's spec now documents API version ${lock.latest_versions.join(", ")}, but ${POLICY} imports at ${policy.importedVersion}. ` +
+          "Review that version's changes, set importedVersion, then refresh. Nothing was written.",
+      );
+    }
     mkdirSync(join(root, "spec"), { recursive: true });
     writeFileSync(join(root, SPEC), builtText);
     writeFileSync(join(root, LOCK), serialize(lock));

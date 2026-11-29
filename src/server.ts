@@ -15,7 +15,7 @@ import { BETA_FLAGS } from "./beta";
 import { hoistFilterProperties, parseBody } from "./body";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
 import { fetchFitted, withPageSize } from "./paging";
-import { describeOperation } from "./resolve";
+import { describeComponent, describeOperation } from "./resolve";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
 import { SECTIONS, buildBundle, fitBundle } from "./governance";
@@ -66,10 +66,14 @@ function buildServer(env: Env): McpServer {
         "Returns the top 8 matches. Call this before notion_request when unsure of the path or body shape.",
       inputSchema: {
         query: z.string().optional().describe("Keywords to match against path, summary and operationId"),
-        operation_id: z.string().optional().describe("Return the full schema for this operationId"),
+        operation_id: z.string().optional().describe("Return the full schema for this operationId, or for a #/components/... $ref left in an earlier reply"),
       },
     },
     timed("notion_find_endpoints", async ({ query, operation_id }: { query?: string; operation_id?: string }) => {
+      if (operation_id?.startsWith("#/components/")) {
+        const out = describeComponent(S, operation_id);
+        return out ? text(out) : text(`No component "${operation_id}"`, true);
+      }
       if (operation_id) {
         const op = OPS.find((o) => o.operationId === operation_id);
         if (!op) return text(`No endpoint with operationId "${operation_id}"`, true);

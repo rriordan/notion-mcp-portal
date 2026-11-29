@@ -13,6 +13,9 @@ The endpoint spec is now built from Notion's published OpenAPI spec, with a drif
 - `npm run spec:check` reports drift from the committed spec and lock: a new latest API version,
   added, removed and changed operations, and frozen operations that changed upstream. Exit 0 no
   drift, 1 drift, 2 the source couldn't be fetched or parsed.
+- **Schema lookups by `$ref`**: pass a `#/components/...` `$ref` left in an `operation_id` reply as
+  `operation_id` to get that schema, resolved and capped the same way. A reply that still holds a
+  `$ref` says so in its `note`.
 
 ### Changed
 
@@ -25,6 +28,10 @@ The endpoint spec is now built from Notion's published OpenAPI spec, with a drif
 - **`operation_id` lookups are capped at 6,000 characters.** A bigger schema comes back with
   `trimmed: true` and a note, with nested schemas left as `$ref` names (and, for a very large
   inline schema, descriptions and deeper detail left out). Smaller results are unchanged.
+- Endpoints whose body must be a multipart file upload (sending a file upload's bytes, uploading a
+  skill) say in their summary that `notion_request` can't send them; it sends JSON only.
+- `spec:refresh` refuses to write when Notion's latest API version isn't `importedVersion` in
+  `spec/policy.json`, so imported schemas and their `Notion-Version` header can't drift apart.
 
 ## 1.7.0
 

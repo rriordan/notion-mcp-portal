@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { MAX_DESCRIPTION, buildLock, buildSpec, diff, serialize } from "../scripts/spec-build.mjs";
+import { MAX_DESCRIPTION, MULTIPART_MARK, buildLock, buildSpec, diff, serialize } from "../scripts/spec-build.mjs";
 import { run } from "../scripts/spec-refresh.mjs";
 import { buildVersionRoutes, notionVersionFor } from "../src/notion.ts";
 
@@ -94,6 +94,18 @@ test("discriminator mappings are followed and rewritten", () => {
   const layout = build(n, c).components.schemas.viewRequest.properties.layout;
   assert.equal(layout.oneOf[0].$ref, "#/components/schemas/notion_tableLayout");
   assert.equal(layout.discriminator.mapping.table, "#/components/schemas/notion_tableLayout");
+});
+
+test("an imported operation with only a multipart body is marked as not sendable", () => {
+  const n = structuredClone(notion);
+  n.paths["/v1/file_uploads/{id}/send"] = {
+    post: { operationId: "upload-file", summary: "Upload a file", requestBody: { content: { "multipart/form-data": { schema: { type: "object" } } } }, responses: {} },
+  };
+  const out = build(n).paths["/v1/file_uploads/{id}/send"].post;
+  assert.equal(out.summary, `Upload a file ${MULTIPART_MARK}`);
+  for (const op of Object.values(built.paths).flatMap((item) => Object.values(item))) {
+    assert.ok(!String(op?.summary ?? "").includes(MULTIPART_MARK));
+  }
 });
 
 test("long descriptions are trimmed on imported parts only", () => {
@@ -224,6 +236,17 @@ test("CLI: check exits 1 on drift, calls out a new version first and marks froze
     assert.equal(json.code, 1);
     assert.deepEqual(JSON.parse(json.out).frozen_changed, ["PATCH /v1/pages/{page_id}"]);
     assert.equal(readFileSync(join(root, "spec/spec-lock.json"), "utf8"), before, "check writes nothing");
+  }));
+
+test("CLI: refresh refuses when Notion's latest version isn't the one the policy imports", () =>
+  withRepo(async (cli, root) => {
+    const before = readFileSync(join(root, "src/notion-openapi.json"), "utf8");
+    const n = structuredClone(notion);
+    n.components.parameters.notionVersion.schema.enum = ["2026-09-01"];
+    const r = await cli([], async () => new Response(JSON.stringify(n)));
+    assert.equal(r.code, 2);
+    assert.match(r.out, /2026-09-01.*imports at 2026-03-11.*Nothing was written/);
+    assert.equal(readFileSync(join(root, "src/notion-openapi.json"), "utf8"), before);
   }));
 
 test("CLI: check exits 2 when the source can't be fetched or parsed", () =>

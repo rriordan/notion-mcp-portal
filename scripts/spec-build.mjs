@@ -105,6 +105,8 @@ function mergedParameters(spec, pathItem, op) {
  * header, and neither responses nor vendor extensions (the server reads only parameters and the
  * request body, and response schemas are most of the size).
  */
+export const MULTIPART_MARK = "(multipart body: notion_request can't send it)";
+
 function importOperation(spec, pathItem, op, version) {
   const header = { name: VERSION_HEADER, in: "header", required: true, schema: { type: "string", default: version } };
   const all = mergedParameters(spec, pathItem, op);
@@ -112,6 +114,11 @@ function importOperation(spec, pathItem, op, version) {
   const parameters = all.filter((p) => !isVersionParam(spec, p));
   parameters.splice(at < 0 ? parameters.length : at, 0, header);
   const kept = Object.fromEntries(Object.entries(op).filter(([k]) => !k.startsWith("x-")));
+  // notion_request sends JSON only, so say so on an operation whose body has to be a file upload.
+  const types = Object.keys(op.requestBody?.content ?? {});
+  if (types.length && !types.includes("application/json") && types.some((t) => t.startsWith("multipart/"))) {
+    kept.summary = `${op.summary ?? op.operationId ?? ""} ${MULTIPART_MARK}`.trim();
+  }
   return { ...kept, parameters, responses: { 200: { description: "Successful response" } } };
 }
 

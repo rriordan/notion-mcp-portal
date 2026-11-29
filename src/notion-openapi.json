@@ -9438,7 +9438,7 @@
     },
     "/v1/ai/skills/{id}/upload": {
       "post": {
-        "summary": "Upload a skill",
+        "summary": "Upload a skill (multipart body: notion_request can't send it)",
         "operationId": "upload-skill",
         "tags": [
           "Agent Skills"
@@ -11633,7 +11633,7 @@
     },
     "/v1/file_uploads/{file_upload_id}/send": {
       "post": {
-        "summary": "Upload a file",
+        "summary": "Upload a file (multipart body: notion_request can't send it)",
         "operationId": "upload-file",
         "tags": [
           "File uploads"

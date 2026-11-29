@@ -30,7 +30,7 @@ jobs:
         id: check
         run: |
           set +e
-          node scripts/spec-refresh.mjs --check > report.md
+          node scripts/spec-refresh.mjs --check > report.md 2>&1
           rc=$?
           set -e
           cat report.md
