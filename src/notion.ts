@@ -7,7 +7,8 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import spec from "./notion-openapi.json" with { type: "json" };
 import { betaHeader, betaHint } from "./beta.ts";
-import { type DoFetch, errorTag, FetchFailure, fetchWithRetry } from "./retry.ts";
+import { findOperation } from "./ops.ts";
+import { bodyText, type DoFetch, errorTag, FetchFailure, fetchWithRetry, isUncertainStatus, retryAdvice } from "./retry.ts";
 import { isReplayable } from "./shape.ts";
 
 export { spec };
@@ -74,9 +75,11 @@ export type Spec = {
   };
 };
 
-const versionRoutes: { method: string; re: RegExp; version: string }[] = (() => {
-  const s = spec as unknown as Spec;
-  const routes: { method: string; re: RegExp; version: string }[] = [];
+type VersionRoute = { method: string; re: RegExp; version: string };
+
+/** One route per operation, in spec order, with the version its Notion-Version parameter defaults to. */
+export function buildVersionRoutes(s: Spec): VersionRoute[] {
+  const routes: VersionRoute[] = [];
   for (const [path, ops] of Object.entries(s.paths)) {
     const re = new RegExp("^" + path.replace(/\{[^}]+\}/g, "[^/]+") + "$");
     for (const [method, op] of Object.entries(ops)) {
@@ -94,11 +97,14 @@ const versionRoutes: { method: string; re: RegExp; version: string }[] = (() => 
     }
   }
   return routes;
-})();
+}
 
-function notionVersionFor(method: string, path: string): string {
+const versionRoutes = buildVersionRoutes(spec as unknown as Spec);
+
+/** The first matching route's version, else the default. */
+export function notionVersionFor(method: string, path: string, routes: VersionRoute[] = versionRoutes): string {
   return (
-    versionRoutes.find((r) => r.method === method && r.re.test(path))?.version ??
+    routes.find((r) => r.method === method && r.re.test(path))?.version ??
     DEFAULT_NOTION_VERSION
   );
 }
@@ -135,7 +141,7 @@ export async function verifyAccess(request: Request, env: Env): Promise<string |
 // and once it has finished. A cacheable GET stores its result only if the generation is
 // unchanged since it started, so a read that overlaps a write can't leave pre-write data cached.
 //
-// Unknown outcome: a schema write that times out, fails on the network or gets a 502/503/504 may still land in Notion
+// Unknown outcome: a schema write that times out, fails on the network or gets a 500/502/503/504/529 may still land in Notion
 // later, after a read-back has refilled the cache with the old schema. So such a write turns the
 // cache off for SCHEMA_TTL_MS: schema GETs neither read nor fill it (logged `cache: "suspect"`, or
 // `bypass` for a noCache read, which doesn't fill it either).
@@ -183,7 +189,7 @@ export function isSchemaWrite(method: string, path: string, body?: unknown): boo
  * How a cacheable schema GET was answered, logged as `cache` on its notion_call line:
  * hit (served from the cache), miss (no entry), expired (an entry past its TTL),
  * bypass (noCache asked for a live read), suspect (cache off after a schema write that timed out,
- * failed on the network or got a 502/503/504: read live, not stored).
+ * failed on the network or got a 500/502/503/504/529: read live, not stored).
  */
 type CacheStatus = "hit" | "miss" | "expired" | "bypass" | "suspect";
 
@@ -202,7 +208,7 @@ export function logCall(fields: Record<string, unknown>): void {
 export function unknownOutcome(e: unknown): "timeout" | "network" | "5xx" | undefined {
   if (e instanceof FetchFailure) return e.cls === "reply_lost" ? undefined : e.cls;
   const status = (e as { status?: unknown } | null)?.status;
-  return status === 502 || status === 503 || status === 504 ? "5xx" : undefined;
+  return isUncertainStatus(status) ? "5xx" : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -250,8 +256,9 @@ export async function notionRequest(env: Env, opts: NotionRequest): Promise<unkn
   try {
     return await send(env, opts, url, beta, cacheKey, gen, cache);
   } catch (e) {
-    // Outcome unknown (see unknownOutcome). A reply_lost write landed, so it needs only the clear
-    // below, like any finished write.
+    // Outcome unknown (see unknownOutcome): a timeout, a network failure, or a 500/502/503/504/529
+    // (the statuses retry.ts retries for reads). A reply_lost write landed (Notion sent 2xx), so it
+    // needs only the clear below, like any finished write.
     if (schemaWrite && unknownOutcome(e)) schemaSuspectUntil = Date.now() + SCHEMA_TTL_MS;
     throw e;
   } finally {
@@ -294,9 +301,6 @@ export function timedFetch(url: URL, init: RequestInit, timeoutMs: number): DoFe
     return out;
   };
 }
-
-/** The decoded body of a Response made by timedFetch. */
-const bodyText = new WeakMap<Response, string>();
 
 /** A reply's text: carried from timedFetch if it made the Response, else read from the body. */
 export async function responseText(res: Response): Promise<string> {
@@ -402,9 +406,10 @@ async function send(
     throw Object.assign(
       new Error(
         `Notion API ${res.status} ${err?.code ?? ""}: ${err?.message ?? text}`.trim() +
-          errorTag(res.status, err?.code, res.headers.get("Retry-After"), idempotent) +
+          errorTag(res.status, err?.code, retryAdvice(res.headers.get("Retry-After"), text), idempotent) +
           hint +
-          (res.status === 400 ? betaHint(err?.message, opts.betas) : ""),
+          (res.status === 400 ? betaHint(err?.message, opts.betas) : "") +
+          (res.status === 400 && err?.code === "validation_error" ? schemaHint(opts.method, url.pathname) : ""),
       ),
       { status: res.status },
     );
@@ -414,7 +419,13 @@ async function send(
   return data;
 }
 
-const DATABASE_NOT_PAGE = /Provided ID ([0-9a-f-]{32,36}) is a database, not a page/i;
+/** Names the endpoint's schema lookup, when exactly one operation in the spec matches the call. */
+function schemaHint(method: string, path: string): string {
+  const id = findOperation(method, path);
+  return id ? ` For this endpoint's parameters and body schema, call notion_find_endpoints with operation_id=${id}.` : "";
+}
+
+const DATABASE_NOT_PAGE =/Provided ID ([0-9a-f-]{32,36}) is a database, not a page/i;
 
 /**
  * A database id sent to a page endpoint (GET /v1/pages/{id}/markdown is the usual one) fails

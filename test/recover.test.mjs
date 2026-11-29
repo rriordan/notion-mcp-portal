@@ -135,6 +135,8 @@ test("recovered_after names the original class: network and 5xx", async () => {
     ["5xx", () => reply({}, 502)],
     ["5xx", () => reply({}, 503)],
     ["5xx", () => reply({}, 504)],
+    ["5xx", () => reply({}, 500)],
+    ["5xx", () => reply({}, 529)],
   ]) {
     const seen = await notion({ "POST /v1/pages": post, [QUERY]: () => list([page("new-1")]) }, async () => {
       assert.equal((await run(create())).recovered_after, after);
@@ -269,7 +271,7 @@ test("no lookup after success, reply_lost, a definite error, or another write", 
     [create(), { "POST /v1/pages": () => reply(page("ok")) }, null],
     [create(), { "POST /v1/pages": lost }, /class=reply_lost/],
     [create(), { "POST /v1/pages": () => reply({ code: "validation_error", message: "bad" }, 400) }, /Notion API 400/],
-    [create(), { "POST /v1/pages": () => reply({}, 500) }, /Notion API 500/],
+    [create(), { "POST /v1/pages": () => reply({}, 501) }, /Notion API 501/],
     [{ method: "PATCH", path: "/v1/pages/p1", body: createBody() }, { "PATCH /v1/pages/p1": hang }, /class=timeout/],
   ];
   for (const [req, routes, error] of cases) {
