@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.8.0
+
+Tool metadata: display titles, read-only hints, and 2026-07-28 cache hints for the tool list.
+
+### Added
+
+- **Tool titles**: `notion_find_endpoints` is "Find Notion endpoints", `notion_request` "Call the
+  Notion API", `governance_bundle` "Governance bundle".
+- **Read-only hints**: `notion_find_endpoints` has `readOnlyHint: true, openWorldHint: false` (it
+  only searches the bundled spec); `governance_bundle` has `readOnlyHint: true`. `notion_request`
+  has none, since it can write and delete.
+- **Cache hints** (2026-07-28 revision only): `tools/list` and `server/discover` carry
+  `ttlMs: 300000` and `cacheScope: "private"`, set through the SDK's `cacheHints` server option.
+  The tool list only changes on a deploy, so a client may see a new one up to 5 minutes late.
+  2025-era replies are unchanged.
+
 ## 1.7.0
 
 Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.

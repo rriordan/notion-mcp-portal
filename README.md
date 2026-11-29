@@ -88,6 +88,8 @@ There are three layers of auth, and each has one job:
 
 Two generic tools cover the whole API, so the tool list stays small. The model looks an endpoint up, then calls it. `governance_bundle` is the one purpose-built exception, for a workspace that keeps its agent rules in Notion.
 
+Each tool has a display title ("Find Notion endpoints", "Call the Notion API", "Governance bundle"). `notion_find_endpoints` is marked `readOnlyHint: true, openWorldHint: false` (it only searches the bundled spec) and `governance_bundle` `readOnlyHint: true`; `notion_request` carries no hints, since it can write and delete. Clients on the 2026-07-28 protocol revision may cache `tools/list` and `server/discover` for 5 minutes (`ttlMs: 300000`, `cacheScope: "private"`, as every caller is behind Access), so a new tool list reaches them up to 5 minutes after a deploy. Replies to 2025-era clients carry no cache fields.
+
 Each Notion call writes one `notion_call` log line (method, path, status, `ms`, retries, whether the schema cache answered) to Workers Logs, so you can see where time goes. Paths include page and data source IDs; query strings, bodies and the token are never logged. Fields:
 
 - `cached`: `true` when the schema cache answered and Notion wasn't called.
