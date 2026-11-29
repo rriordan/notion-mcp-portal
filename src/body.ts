@@ -50,7 +50,7 @@ function parseNested(s: string): object | undefined {
   if (value === null || typeof value !== "object") return undefined;
   // Every list these keys take (sorts, children, title, and/or) holds objects, so a list of
   // anything else (a meeting note's plain-text title "[2025, 2026]") stays the string it was.
-  if (Array.isArray(value) && !(value.length > 0 && value.every(isObject))) return undefined;
+  if (Array.isArray(value) && !value.every(isObject)) return undefined;
   return value;
 }
 
@@ -65,7 +65,7 @@ function unwrapNested(value: unknown): unknown {
     if (typeof item === "string" && TOP_LEVEL_KEYS.has(key)) {
       const parsed = parseNested(item);
       // title is rich text, a list; a plain-text title (meeting notes) that looks like an object stays.
-      if (parsed && (key !== "title" || Array.isArray(parsed))) next = parsed;
+      if (parsed && (key !== "title" || (Array.isArray(parsed) && parsed.length > 0))) next = parsed;
     }
     if (key === "filter") next = unwrapFilter(next, 0);
     if (next !== item) (out ??= { ...value })[key] = next;
