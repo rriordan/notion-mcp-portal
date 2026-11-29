@@ -33,6 +33,49 @@ The endpoint spec is now built from Notion's published OpenAPI spec, with a drif
 - `spec:refresh` refuses to write when Notion's latest API version isn't `importedVersion` in
   `spec/policy.json`, so imported schemas and their `Notion-Version` header can't drift apart.
 
+## 1.9.0
+
+Reads survive more transient Notion failures, and a rejected request body points at its schema.
+
+### Added
+
+- **400 schema hint**: a `validation_error` now ends with "For this endpoint's parameters and body
+  schema, call notion_find_endpoints with operation_id=<id>." when the method and path name one
+  endpoint in the spec. A template without parameters that matches exactly wins over one with a
+  `{parameter}` (`/v1/users/me` is `get-self`, not `get-user`); paths that match none or several
+  get no hint.
+
+### Changed
+
+- **500 and 529 are retried for reads**, like 502/503/504. Writes are still never re-sent on a 5xx.
+  A schema write that gets any of them now turns the schema cache off for 5 minutes (`suspect`),
+  as 502/503/504 already did. A 529 (`service_overload`) read with a usable `Retry-After` header
+  (or body `retry_after` without one) waits that long, like a 429 and under the same 20 s budget,
+  instead of the jitter backoff; without either it gets the backoff.
+- **A 429 without a usable `Retry-After` header** waits as long as the error body's
+  `additional_data.retry_after` says (same caps; 1 s if that is missing too). That value is read
+  as Notion documents it, a string of whole seconds (`"7"`), or as a number. A numeric header
+  wins, including `Retry-After: 0`, which now retries at once instead of waiting 1 s. When the
+  retries run out, the error's `retry_after=<n>s` tag also comes from the body if the header had none.
+- **5xx and network backoff has full jitter**: a random wait between 0 and the old fixed delay.
+  429 waits are unchanged.
+
+## 1.8.0
+
+Tool metadata: display titles, read-only hints, and 2026-07-28 cache hints for the tool list.
+
+### Added
+
+- **Tool titles**: `notion_find_endpoints` is "Find Notion endpoints", `notion_request` "Call the
+  Notion API", `governance_bundle` "Governance bundle".
+- **Read-only hints**: `notion_find_endpoints` has `readOnlyHint: true, openWorldHint: false` (it
+  only searches the bundled spec); `governance_bundle` has `readOnlyHint: true`. `notion_request`
+  has none, since it can write and delete.
+- **Cache hints** (2026-07-28 revision only): `tools/list` and `server/discover` carry
+  `ttlMs: 300000` and `cacheScope: "private"`, set through the SDK's `cacheHints` server option.
+  The tool list only changes on a deploy, so a client may see a new one up to 5 minutes late.
+  2025-era replies are unchanged.
+
 ## 1.7.0
 
 Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.

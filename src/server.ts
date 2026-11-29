@@ -14,6 +14,7 @@ import { z } from "zod";
 import { BETA_FLAGS } from "./beta";
 import { hoistFilterProperties, parseBody } from "./body";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
+import { OPS } from "./ops";
 import { fetchFitted, withPageSize } from "./paging";
 import { describeComponent, describeOperation } from "./resolve";
 import { text } from "./text";
@@ -28,38 +29,23 @@ const S = spec as unknown as Spec;
 const MAX_MATCHES = 8; // endpoints returned per notion_find_endpoints search
 /** page_size that last fit in one reply, per endpoint. Best effort: lost when the isolate is recycled. */
 const fitHints = new Map<string, number>();
-const METHODS = ["get", "post", "put", "patch", "delete"] as const;
-
-type Op = {
-  method: string;
-  path: string;
-  operationId?: string;
-  summary?: string;
-  description?: string;
-  raw: Record<string, unknown>;
-};
-
-const OPS: Op[] = Object.entries(S.paths).flatMap(([path, ops]) =>
-  Object.entries(ops)
-    .filter(([m]) => (METHODS as readonly string[]).includes(m))
-    .map(([m, op]) => ({
-      method: m.toUpperCase(),
-      path,
-      operationId: op.operationId as string | undefined,
-      summary: op.summary as string | undefined,
-      description: op.description as string | undefined,
-      raw: op,
-    })),
-);
+/** 2026-07-28 cache hint for tools/list and server/discover: the tool list only changes on a deploy; private because every caller is behind Access. */
+const LIST_CACHE_TTL_MS = 300_000;
 
 const QueryScalar = z.union([z.string(), z.number(), z.boolean()]);
 
 function buildServer(env: Env): McpServer {
-  const server = new McpServer({ name: "notion-api", version: pkg.version });
+  const listHint = { ttlMs: LIST_CACHE_TTL_MS, cacheScope: "private" } as const;
+  const server = new McpServer(
+    { name: "notion-api", version: pkg.version },
+    { cacheHints: { "tools/list": listHint, "server/discover": listHint } },
+  );
 
   server.registerTool(
     "notion_find_endpoints",
     {
+      title: "Find Notion endpoints",
+      annotations: { readOnlyHint: true, openWorldHint: false }, // searches the bundled spec only
       description:
         "Find Notion API endpoints. Pass `query` (keywords like 'query data source', 'comments', 'markdown') " +
         "to list matching endpoints, or `operation_id` to get one endpoint's full parameter and request-body schema. " +
@@ -97,6 +83,7 @@ function buildServer(env: Env): McpServer {
   server.registerTool(
     "notion_request",
     {
+      title: "Call the Notion API", // no annotations: it can write and delete
       description:
         "Call the Notion API. Example: { method: 'POST', path: '/v1/search', body: { query: 'Projects', page_size: 10 } }. " +
         "To read a page's content, use GET /v1/pages/{id}/markdown: it returns the whole page in one call." +
@@ -184,6 +171,8 @@ function buildServer(env: Env): McpServer {
     server.registerTool(
       "governance_bundle",
       {
+        title: "Governance bundle",
+        annotations: { readOnlyHint: true }, // reads Notion, writes nothing
         description:
           "Session-start governance in one call: the workspace README, Activity Log field rules, and Adopted Preferences " +
           "for a Scope (Evidence omitted). Rules and preferences are read live; store schemas may be up to 5 minutes old " +
