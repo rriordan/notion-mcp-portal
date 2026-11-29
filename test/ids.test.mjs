@@ -180,3 +180,19 @@ test("a Notion link without a page id is rejected with a clear message", () => {
   // A peek link whose p isn't an id must not fall back to the page behind the peek.
   assert.throws(() => pathOf(`/v1/pages/https://www.notion.so/Db-${HEX}?p=nope`), bad);
 });
+
+test("a block link whose #fragment isn't an id is refused, not sent to the page", () => {
+  const short = HEX2.slice(0, 31);
+  assert.throws(() => pathOf(`/v1/blocks/https://www.notion.so/Page-${HEX}#${short}`, "DELETE"), /#fragment isn't a block id/);
+  assert.throws(() => normaliseIds({ method: "POST", path: "/v1/comments", body: { block_id: `https://www.notion.so/Page-${HEX}#x` } }), /#fragment/);
+  // A page target ignores the fragment.
+  assert.equal(pathOf(`/v1/pages/https://www.notion.so/Page-${HEX}#${short}`), `/v1/pages/${ID}`);
+});
+
+test("a workspace slug that ends in an id is skipped for the page segment after it", () => {
+  assert.equal(pathOf(`/v1/blocks/https://www.notion.so/team-${HEX2}/Page-${HEX}/children`), `/v1/blocks/${ID}/children`);
+});
+
+test("a non-Notion URL in the path passes through even with a slash in its query", () => {
+  assert.equal(pathOf("/v1/pages/https://example.com/?utm=team/docs"), "/v1/pages/https://example.com/?utm=team/docs");
+});

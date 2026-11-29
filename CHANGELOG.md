@@ -9,7 +9,7 @@
   the path, and as the value of `page_id`, `database_id`, `data_source_id` or `block_id` at any
   depth in the body, and sends the id the link contains, dashed (the link may hold it with or
   without dashes). A peek link's `p` wins over the page behind it, a block link's `#fragment` wins
-  under `/v1/blocks/` and in `block_id`, and `v` is ignored. A link is not looked up: a database
+  under `/v1/blocks/` and in `block_id` (one that isn't an id is refused), and `v` is ignored. A link is not looked up: a database
   link gives the database id, not a data source id (get that from `GET /v1/databases/{id}` →
   `data_sources[]`). A Notion link with no id is refused before anything is sent. So is a link in
   the path whose `?query` holds a `/` or is followed by more path (`<link>?pvs=4/children`), since

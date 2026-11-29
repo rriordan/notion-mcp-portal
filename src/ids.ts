@@ -30,7 +30,11 @@ function idFromLink(link: string, url: URL, block: boolean): string {
   const fragment = url.hash.slice(1);
   const peek = url.searchParams.get("p");
   let id: string | undefined;
-  if (block && ANY_ID.test(fragment)) id = fragment;
+  if (block && fragment) {
+    // A block link's #fragment that isn't an id is an error: falling back would act on the page.
+    if (!ANY_ID.test(fragment)) throw new Error(`"${link}": the #fragment isn't a block id; pass the block's id`);
+    id = fragment;
+  }
   // A `p` that isn't an id is an error: falling back would act on the page behind the peek.
   else if (peek !== null) id = ANY_ID.test(peek) ? peek : undefined;
   else id = ID_SEGMENT.exec(url.pathname.replace(/\/+$/, "").split("/").pop() ?? "")?.[1];
@@ -48,7 +52,9 @@ function linkLength(text: string): number {
   // Path segments up to the one holding the id; what follows it (/children, /query) is API path.
   for (let m; (m = /^\/([^/?#]*)/.exec(text.slice(end))); ) {
     end += m[0].length;
-    if (ID_SEGMENT.test(m[1])) break;
+    // A workspace slug can end in hex too (notion.so/team-<id>/<page>): the id is the last such segment.
+    const next = /^\/([^/?#]*)/.exec(text.slice(end));
+    if (ID_SEGMENT.test(m[1]) && !(next && ID_SEGMENT.test(next[1]))) break;
   }
   // The link's own query string and fragment, possibly after a trailing slash.
   const tail = /^(?:\/(?=[?#]))?(\?[^/#]*)?(?:#[^/?]*)?/.exec(text.slice(end))!;
@@ -71,6 +77,8 @@ function normalisePath(path: string): string {
     const found = /^[^?#]*?\/(?=https?:\/\/)/i.exec(out);
     if (!found) return out;
     const start = found[0].length;
+    // Notion's rules for where a link ends apply only to Notion links; others pass through.
+    if (!notionUrl(/^https?:\/\/[^/?#]*/i.exec(out.slice(start))![0])) return out;
     const link = out.slice(start, start + linkLength(out.slice(start)));
     const url = notionUrl(link);
     if (!url) return out;
