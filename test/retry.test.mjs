@@ -93,6 +93,56 @@ test("a 429 without a usable Retry-After waits for the body's retry_after, exact
   assert.deepEqual(await waitsAfter(limited(2.5, { "Retry-After": "-1" })), [2500]);
 });
 
+test("a body retry_after given as a string of whole seconds (Notion's documented form) is waited out", async () => {
+  assert.deepEqual(await waitsAfter(limited("7")), [7000]);
+  assert.deepEqual(await waitsAfter(limited(" 7 ", { "Retry-After": "soon" })), [7000]);
+  assert.equal(retryAfterSeconds(null, JSON.stringify({ additional_data: { retry_after: "7" } })), 7);
+  assert.equal(retryAdvice(null, JSON.stringify({ additional_data: { retry_after: "7" } })), "7");
+  assert.equal(retryAdvice(null, JSON.stringify({ additional_data: { retry_after: "soon" } })), null);
+});
+
+/** A 529 service_overload, with optional headers and body retry_after. */
+const overloaded = (headers = {}, retryAfter) =>
+  new Response(JSON.stringify({ code: "service_overload", ...(retryAfter === undefined ? {} : { additional_data: { retry_after: retryAfter } }) }), { status: 529, headers });
+
+test("a 529 read with a usable Retry-After waits that long, like a 429", async () => {
+  waits.length = 0;
+  const s = script(overloaded({ "Retry-After": "7" }), res(200));
+  const out = await fetchWithRetry(s.doFetch, { idempotent: true, sleep, random: () => 0.5 });
+  assert.equal(out.res.status, 200);
+  assert.deepEqual(waits, [7000]);
+  waits.length = 0;
+  const b = script(overloaded({}, "5"), res(200));
+  assert.equal((await fetchWithRetry(b.doFetch, { idempotent: true, sleep, random: () => 0.5 })).res.status, 200);
+  assert.deepEqual(waits, [5000], "body retry_after when the header is missing");
+});
+
+test("a 529 read without a usable Retry-After gets the jitter backoff", async () => {
+  for (const r of [overloaded(), overloaded({ "Retry-After": "soon" }), overloaded({}, "soon")]) {
+    waits.length = 0;
+    const s = script(r, res(200));
+    assert.equal((await fetchWithRetry(s.doFetch, { idempotent: true, sleep, random: () => 0.5 })).res.status, 200);
+    assert.deepEqual(waits, [125]);
+  }
+});
+
+test("a 529 read's Retry-After waits share the 429 budget", async () => {
+  waits.length = 0;
+  let calls = 0;
+  const out = await fetchWithRetry(async () => (calls++, overloaded({ "Retry-After": "8" })), { idempotent: true, sleep });
+  assert.equal(out.res.status, 529);
+  assert.deepEqual(waits, [8000, 8000], "a third 8 s wait would pass 20 s");
+  assert.equal(calls, 3);
+});
+
+test("a 529 write is not retried, even with Retry-After", async () => {
+  waits.length = 0;
+  const s = script(overloaded({ "Retry-After": "7" }), res(200));
+  assert.equal((await fetchWithRetry(s.doFetch, { idempotent: false, sleep })).res.status, 529);
+  assert.equal(s.calls, 1);
+  assert.deepEqual(waits, []);
+});
+
 test("the Retry-After header wins over the body's retry_after", async () => {
   assert.deepEqual(await waitsAfter(limited(7, { "Retry-After": "2" })), [2000]);
 });
@@ -118,7 +168,7 @@ test("retryAdvice: a usable header, else the body's retry_after, else the raw he
 });
 
 test("a missing or invalid body retry_after waits 1 s", async () => {
-  for (const v of [undefined, null, "4", 0, -3, true]) assert.deepEqual(await waitsAfter(limited(v)), [1000], `retry_after ${v}`);
+  for (const v of [undefined, null, "soon", "", "0", "4.5", "-3", 0, -3, true]) assert.deepEqual(await waitsAfter(limited(v)), [1000], `retry_after ${v}`);
   for (const body of ["", "not json", "null", "{}", '{"additional_data":null}']) {
     assert.deepEqual(await waitsAfter(new Response(body, { status: 429 })), [1000], `body ${body}`);
   }
@@ -399,12 +449,12 @@ test("a final 429 keeps the body's retry_after in its tag when the header is unu
   // Make fetchWithRetry's default sleep instant, so the test doesn't wait out the real seconds.
   globalThis.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, ms >= 1000 ? 0 : ms, ...a);
   try {
-    for (const headers of [{}, { "Retry-After": "soon" }]) {
+    for (const [v, headers] of [[4, {}], [4, { "Retry-After": "soon" }], ["7", {}]]) {
       await withFetch(
-        async () => limited(4, headers),
+        async () => limited(v, headers),
         () =>
           assert.rejects(notionRequest(env, { method: "GET", path: "/v1/users" }), (e) => {
-            assert.match(e.message, /class=rate_limited; retryable; retry_after=4s\]/);
+            assert.ok(e.message.includes(`class=rate_limited; retryable; retry_after=${v}s]`), e.message);
             return true;
           }),
       );

@@ -3,10 +3,13 @@
  *
  *  - 429: Notion refused the call before running it, so it is safe to repeat for any method.
  *    Wait as long as Retry-After says (0: at once), or without a usable header as long as the error body's
- *    additional_data.retry_after says (else 1 s), capped, up to MAX_RETRIES times.
+ *    additional_data.retry_after says (a string of whole seconds, or a number; else 1 s), capped,
+ *    up to MAX_RETRIES times.
  *  - 500/502/503/504/529 and network failures: the call may or may not have run. Repeat only
  *    requests that change nothing (idempotent); a write is reported, never re-sent. The backoff
- *    has full jitter: a random wait between 0 and min(250 * 2^attempt, 2000) ms.
+ *    has full jitter: a random wait between 0 and min(250 * 2^attempt, 2000) ms. A 529
+ *    (service_overload) with a usable Retry-After (or body retry_after) waits that long instead,
+ *    under the same total budget as 429.
  *  - Timeouts: every attempt gets `timeoutMs` (reply headers and a 2xx body; a stalled error body is
  *    dropped instead, see timedFetch in notion.ts). A read that times out is
  *    tried once more; a write that times out is never re-sent, since it may have landed. Timeouts
@@ -19,7 +22,10 @@ export const MAX_RETRIES = 3;
 export const MAX_TIMEOUT_RETRIES = 1;
 const MAX_WAIT_S = 10; // one wait
 const MAX_TOTAL_WAIT_S = 20; // all waits in one call
-/** Replies that don't say whether the call ran. Notion doesn't document 529, so it counts as one. */
+/**
+ * Replies that don't say whether the call ran. Notion's docs say to retry a 529 (service_overload)
+ * like a 429, but don't say it ran nothing, so writes aren't re-sent.
+ */
 const RETRY_5XX: readonly number[] = [500, 502, 503, 504, 529];
 /** True for a reply that doesn't say whether the call ran (retried for reads; see notion.ts for schema writes). */
 export const isUncertainStatus = (status: unknown): boolean => typeof status === "number" && RETRY_5XX.includes(status);
@@ -106,11 +112,16 @@ export function classify(status: number, code?: string): { cls: ErrorClass; retr
 
 const isWait = (n: number) => Number.isFinite(n) && n > 0;
 
-/** additional_data.retry_after (a number of seconds) from Notion's JSON error body, else NaN. */
+/**
+ * additional_data.retry_after from Notion's JSON error body, in seconds, else NaN. Notion documents
+ * it as a string of whole seconds ("7"); a plain number is accepted too.
+ */
 function bodyRetryAfter(body: string): number {
   try {
     const v = (JSON.parse(body) as { additional_data?: { retry_after?: unknown } } | null)?.additional_data?.retry_after;
-    return typeof v === "number" ? v : NaN;
+    if (typeof v === "number") return v;
+    if (typeof v === "string" && /^\d+$/.test(v.trim())) return Number(v.trim());
+    return NaN;
   } catch {
     return NaN;
   }
@@ -127,14 +138,23 @@ function headerSeconds(header: string | null): number {
 }
 
 /**
+ * The wait a reply asks for, in seconds (capped): a usable Retry-After header, else the error body's
+ * retry_after, else NaN.
+ */
+function askedWait(header: string | null, body: string): number {
+  const h = headerSeconds(header);
+  if (!Number.isNaN(h)) return Math.min(h, MAX_WAIT_S);
+  const b = bodyRetryAfter(body);
+  return isWait(b) ? Math.min(b, MAX_WAIT_S) : NaN;
+}
+
+/**
  * How long a 429 asks us to wait, in seconds (capped): a usable Retry-After header, else the error
  * body's retry_after, else 1.
  */
 export function retryAfterSeconds(header: string | null, body = ""): number {
-  const h = headerSeconds(header);
-  if (!Number.isNaN(h)) return Math.min(h, MAX_WAIT_S);
-  const b = bodyRetryAfter(body);
-  return isWait(b) ? Math.min(b, MAX_WAIT_S) : 1;
+  const w = askedWait(header, body);
+  return Number.isNaN(w) ? 1 : w;
 }
 
 /**
@@ -185,6 +205,12 @@ export async function fetchWithRetry(
   const random = opts.random ?? Math.random;
   /** Full jitter, so callers that failed together don't all come back together. */
   const backoff = (attempt: number) => random() * Math.min(250 * 2 ** attempt, 2000);
+  /** The wait (s, capped) a reply asks for, else NaN. The body is only looked at without a usable header. */
+  const requestedWait = async (res: Response) => {
+    const header = res.headers.get("Retry-After");
+    const body = !Number.isNaN(headerSeconds(header)) ? "" : await peekBody(res, Math.min(MAX_PEEK_MS, opts.timeoutMs || MAX_PEEK_MS));
+    return askedWait(header, body);
+  };
   let waited = 0;
   let timeouts = 0;
   for (let attempt = 0; ; attempt++) {
@@ -227,18 +253,26 @@ export async function fetchWithRetry(
     const last = attempt - timeouts >= MAX_RETRIES;
     if (res) {
       if (res.status === 429 && !last) {
-        const header = res.headers.get("Retry-After");
-        // The body matters only without a usable header, so it is only looked at then.
-        const body = !Number.isNaN(headerSeconds(header)) ? "" : await peekBody(res, Math.min(MAX_PEEK_MS, opts.timeoutMs || MAX_PEEK_MS));
-        const wait = retryAfterSeconds(header, body);
+        const wait = await requestedWait(res);
+        const w = Number.isNaN(wait) ? 1 : wait;
+        if (waited + w <= MAX_TOTAL_WAIT_S) {
+          waited += w;
+          await sleep(w * 1000);
+          continue;
+        }
+      } else if (RETRY_5XX.includes(res.status) && opts.idempotent && !last) {
+        // A 529 (service_overload) that says how long to wait is waited out like a 429, under the
+        // same budget; without a usable value it gets the jitter backoff like any other 5xx.
+        const wait = res.status === 529 ? await requestedWait(res) : NaN;
+        if (Number.isNaN(wait)) {
+          await sleep(backoff(attempt));
+          continue;
+        }
         if (waited + wait <= MAX_TOTAL_WAIT_S) {
           waited += wait;
           await sleep(wait * 1000);
           continue;
         }
-      } else if (RETRY_5XX.includes(res.status) && opts.idempotent && !last) {
-        await sleep(backoff(attempt));
-        continue;
       }
       return { res, retries: attempt };
     }

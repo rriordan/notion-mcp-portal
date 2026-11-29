@@ -16,9 +16,12 @@ Reads survive more transient Notion failures, and a rejected request body points
 
 - **500 and 529 are retried for reads**, like 502/503/504. Writes are still never re-sent on a 5xx.
   A schema write that gets any of them now turns the schema cache off for 5 minutes (`suspect`),
-  as 502/503/504 already did.
+  as 502/503/504 already did. A 529 (`service_overload`) read with a usable `Retry-After` header
+  (or body `retry_after` without one) waits that long, like a 429 and under the same 20 s budget,
+  instead of the jitter backoff; without either it gets the backoff.
 - **A 429 without a usable `Retry-After` header** waits as long as the error body's
-  `additional_data.retry_after` says (same caps; 1 s if that is missing too). A numeric header
+  `additional_data.retry_after` says (same caps; 1 s if that is missing too). That value is read
+  as Notion documents it, a string of whole seconds (`"7"`), or as a number. A numeric header
   wins, including `Retry-After: 0`, which now retries at once instead of waiting 1 s. When the
   retries run out, the error's `retry_after=<n>s` tag also comes from the body if the header had none.
 - **5xx and network backoff has full jitter**: a random wait between 0 and the old fixed delay.
