@@ -14,6 +14,7 @@ import { z } from "zod";
 import { BETA_FLAGS } from "./beta";
 import { hoistFilterProperties, parseBody } from "./body";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
+import { OPS } from "./ops";
 import { fetchFitted, withPageSize } from "./paging";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
@@ -27,31 +28,8 @@ const S = spec as unknown as Spec;
 const MAX_MATCHES = 8; // endpoints returned per notion_find_endpoints search
 /** page_size that last fit in one reply, per endpoint. Best effort: lost when the isolate is recycled. */
 const fitHints = new Map<string, number>();
-const METHODS = ["get", "post", "put", "patch", "delete"] as const;
 /** 2026-07-28 cache hint for tools/list and server/discover: the tool list only changes on a deploy; private because every caller is behind Access. */
 const LIST_CACHE_TTL_MS = 300_000;
-
-type Op = {
-  method: string;
-  path: string;
-  operationId?: string;
-  summary?: string;
-  description?: string;
-  raw: Record<string, unknown>;
-};
-
-const OPS: Op[] = Object.entries(S.paths).flatMap(([path, ops]) =>
-  Object.entries(ops)
-    .filter(([m]) => (METHODS as readonly string[]).includes(m))
-    .map(([m, op]) => ({
-      method: m.toUpperCase(),
-      path,
-      operationId: op.operationId as string | undefined,
-      summary: op.summary as string | undefined,
-      description: op.description as string | undefined,
-      raw: op,
-    })),
-);
 
 /** Resolve local $refs (depth-limited) so the model sees concrete schemas. */
 function resolveRefs(node: unknown, depth = 0): unknown {
