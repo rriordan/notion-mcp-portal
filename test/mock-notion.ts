@@ -153,12 +153,49 @@ function statusQuery(body: { filter?: { status?: Record<string, unknown> } }, be
 // NOTION_TIMEOUT_MS (300 ms reads, 900 ms writes), and gives up early when the caller aborts,
 // as a real fetch would.
 const SLOW_MS = 3_000;
-function slowReply(signal: AbortSignal | undefined): Promise<Response> {
+function slowReply(signal: AbortSignal | undefined, payload: unknown = { object: "page", id: "mock-slow" }): Promise<Response> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(json({ object: "page", id: "mock-slow" })), SLOW_MS);
+    const timer = setTimeout(() => resolve(json(payload)), SLOW_MS);
     signal?.addEventListener("abort", () => (clearTimeout(timer), reject(signal.reason)), { once: true });
   });
 }
+
+// Page creates, for create recovery (test/recover-e2e.mjs). A title starting "slow-stored" is
+// stored but answered too late; "slow-dropped" is answered too late and not stored.
+const BOT_ID = "mock-bot";
+type MockPage = { object: "page"; id: string; created_time: string; created_by: object; parent: object; properties: Record<string, { title?: { text?: { content?: string } }[] }> };
+const created: MockPage[] = [];
+const titleOf = (properties: MockPage["properties"]) =>
+  Object.values(properties).find((p) => p.title)?.title?.map((t) => t.text?.content ?? "").join("") ?? "";
+const minute = (ms: number) => new Date(Math.floor(ms / 60_000) * 60_000).toISOString();
+
+function createPage(body: { parent: object; properties: MockPage["properties"] }, signal: AbortSignal | undefined): Response | Promise<Response> {
+  const title = titleOf(body.properties);
+  const page: MockPage = {
+    object: "page",
+    id: `mock-created-${created.length + 1}`,
+    created_time: minute(Date.now()),
+    created_by: { object: "user", id: BOT_ID },
+    parent: body.parent,
+    properties: body.properties,
+  };
+  if (title.startsWith("slow-dropped")) return slowReply(signal, page);
+  created.push(page);
+  return title.startsWith("slow-stored") ? slowReply(signal, page) : json(page);
+}
+
+type CreatedFilter = { filter?: { and?: [{ title?: { equals?: string } }, { created_time?: { on_or_after?: string } }] } };
+function queryCreated(body: CreatedFilter): Response {
+  const [byTitle, byTime] = body.filter?.and ?? [];
+  const results = created.filter(
+    (p) => titleOf(p.properties) === byTitle?.title?.equals && p.created_time >= (byTime?.created_time?.on_or_after ?? ""),
+  );
+  return json({ object: "list", results, next_cursor: null, has_more: false });
+}
+
+// A page whose last_edited_time changes: every PATCH moves it on by a minute.
+let guardedEdited = Date.parse("2026-01-02T00:00:00.000Z");
+const guardedPage = () => ({ object: "page", id: "mock-guarded", last_edited_time: minute(guardedEdited), properties: {} });
 
 export async function mockFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
@@ -169,6 +206,23 @@ export async function mockFetch(input: RequestInfo | URL, init?: RequestInit): P
   if (url.pathname === "/v1/pages/mock-slow" && (method === "GET" || method === "PATCH")) {
     stats.notionCalls++;
     return slowReply(init?.signal ?? undefined);
+  }
+  if (method === "POST" && url.pathname === "/v1/pages") {
+    stats.notionCalls++;
+    return createPage(JSON.parse(String(init?.body ?? "{}")), init?.signal ?? undefined);
+  }
+  if (method === "POST" && url.pathname === "/v1/data_sources/mock-create-ds/query") {
+    stats.notionCalls++;
+    return queryCreated(JSON.parse(String(init?.body ?? "{}")));
+  }
+  if (method === "GET" && url.pathname === "/v1/users/me") {
+    stats.notionCalls++;
+    return json({ object: "user", id: BOT_ID, type: "bot" });
+  }
+  if (url.pathname === "/v1/pages/mock-guarded" && (method === "GET" || method === "PATCH")) {
+    stats.notionCalls++;
+    if (method === "PATCH") guardedEdited += 60_000;
+    return json(guardedPage());
   }
   if (method === "PATCH" && url.pathname === `/v1/data_sources/${AL_ID}`) {
     stats.notionCalls++;
