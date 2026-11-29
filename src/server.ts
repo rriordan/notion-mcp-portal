@@ -16,7 +16,7 @@ import { hoistFilterProperties, parseBody } from "./body";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
 import { OPS } from "./ops";
 import { fetchFitted, withPageSize } from "./paging";
-import { checkEditGuard, requestWithRecovery } from "./recover";
+import { guardEdit, requestWithRecovery } from "./recover";
 import { describeComponent, describeOperation } from "./resolve";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
@@ -143,8 +143,11 @@ function buildServer(env: Env): McpServer {
         if (offset && !replayable) {
           return text(`offset is only for reads; ${method} ${path} would change Notion again. Read the result back with a GET.`, true);
         }
-        const req = hoistFilterProperties({ method, path, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) });
-        await checkEditGuard(env, req, expect_last_edited_time);
+        const req = await guardEdit(
+          env,
+          hoistFilterProperties({ method, path, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }),
+          expect_last_edited_time,
+        );
         if (replayable && !offset) {
           // A long list is re-fetched with a page_size that fits, so its cursor skips nothing.
           // Remember what fit for this endpoint, so the next page is fetched right the first time.

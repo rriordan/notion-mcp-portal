@@ -59,6 +59,8 @@ export interface NotionRequest {
   noCache?: boolean;
   /** Opt-in Notion API betas, sent as the Notion-Beta header. Allowlisted in beta.ts. */
   betas?: string[];
+  /** Runs before a 429 re-sends this request; throwing stops the retry (the edit guard uses it). */
+  beforeRetry?: () => Promise<void>;
 }
 
 const NOTION_ORIGIN = "https://api.notion.com";
@@ -364,7 +366,7 @@ async function send(
   let retries: number;
   const timeoutMs = timeoutFor(env, idempotent);
   try {
-    ({ res, retries } = await fetchWithRetry(timedFetch(url, { method: opts.method, headers, body }, timeoutMs), { idempotent, timeoutMs }));
+    ({ res, retries } = await fetchWithRetry(timedFetch(url, { method: opts.method, headers, body }, timeoutMs), { idempotent, timeoutMs, beforeRetry: opts.beforeRetry }));
   } catch (e) {
     const f = e instanceof FetchFailure ? e : undefined;
     logCall({

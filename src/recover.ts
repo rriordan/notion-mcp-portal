@@ -2,10 +2,10 @@
  * Two safety nets for writes. Neither ever sends a write a second time.
  *
  *  - Create recovery: a page create (POST /v1/pages) with an unknown outcome (timeout, network
- *    failure, 502/503/504) is looked up under its parent by title, creating bot and creation time,
+ *    failure, 500/502/503/504/529) is looked up under its parent by title, creating bot and creation time,
  *    so the caller doesn't have to hunt for it.
- *  - Edit guard: `expect_last_edited_time` reads the page just before a PATCH and refuses to send
- *    it if the page has changed. A check, not a lock.
+ *  - Edit guard: `expect_last_edited_time` reads the page just before a PATCH (and again before a
+ *    re-send after a 429) and refuses to send it if the page has changed. A check, not a lock.
  */
 import { type Env, logCall, type NotionRequest, notionRequest, unknownOutcome } from "./notion.ts";
 
@@ -27,6 +27,11 @@ export const MAX_TITLE = 200;
 const QUERY_PAGE_SIZE = 10;
 /** Pages of 100 child blocks read under a page parent: the first, plus at most 2 more. */
 const MAX_CHILD_PAGES = 3;
+/**
+ * Most time the whole lookup may add after the failed create (itself up to 30 s), so the tool call
+ * still answers well inside a client's own timeout. A read still running after it is ignored.
+ */
+export const LOOKUP_BUDGET_MS = 12_000;
 
 export interface CreateTarget {
   kind: "data_source_id" | "database_id" | "page_id";
@@ -68,9 +73,12 @@ export function createTarget(body: unknown): CreateTarget | null {
 /** The integration's bot user id, kept for the life of the isolate once read. */
 let botId: string | undefined;
 
+let lookupBudgetMs = LOOKUP_BUDGET_MS;
+
 /** FOR TESTS ONLY. */
-export function resetRecoveryStateForTests(): void {
+export function resetRecoveryStateForTests(budgetMs = LOOKUP_BUDGET_MS): void {
   botId = undefined;
+  lookupBudgetMs = budgetMs;
 }
 
 async function botUserId(env: Env): Promise<string> {
@@ -83,15 +91,29 @@ async function botUserId(env: Env): Promise<string> {
 type List = { results?: unknown[]; has_more?: boolean; next_cursor?: string | null };
 
 /**
+ * A database_id parent's one data source. Rows are queried through data sources since
+ * Notion-Version 2025-09-03; with several, the create body can't say which one holds the page.
+ * GET /v1/databases/{id} is a cached schema read.
+ */
+async function soleDataSource(env: Env, databaseId: string): Promise<string> {
+  const db = (await notionRequest(env, { method: "GET", path: `/v1/databases/${databaseId}` })) as { data_sources?: unknown } | null;
+  const ids = Array.isArray(db?.data_sources) ? db.data_sources.map((d) => (isObj(d) ? d.id : undefined)) : [];
+  if (ids.length !== 1 || typeof ids[0] !== "string" || !ID.test(ids[0])) {
+    throw new Error(`the database has ${ids.length} data sources, so the page's one isn't known`);
+  }
+  return ids[0];
+}
+
+/**
  * Pages (or child_page blocks) under the parent with this title, created no earlier than `since`.
  * `incomplete` means Notion had more to give than was read.
  */
 async function search(env: Env, t: CreateTarget, since: number): Promise<{ found: Obj[]; incomplete: boolean }> {
   if (t.kind !== "page_id") {
-    const collection = t.kind === "data_source_id" ? "data_sources" : "databases";
+    const dataSource = t.kind === "data_source_id" ? t.id : await soleDataSource(env, t.id);
     const list = (await notionRequest(env, {
       method: "POST",
-      path: `/v1/${collection}/${t.id}/query`,
+      path: `/v1/data_sources/${dataSource}/query`,
       body: {
         filter: {
           and: [
@@ -127,27 +149,30 @@ async function search(env: Env, t: CreateTarget, since: number): Promise<{ found
 
 type Outcome =
   | { outcome: "found"; page: Obj; note: string }
-  | { outcome: "none" | "many" | "failed"; suffix: string };
+  | { outcome: "none" | "many" | "unconfirmed" | "failed"; suffix: string };
 
 /** A read error without its [class=…] tag, so the create's own class stays the only one. */
 const shortReason = (e: unknown) => message(e).replace(/\s*\[class=[^\]]*\]/g, "").slice(0, 160);
 
 async function lookup(env: Env, target: CreateTarget, sentAt: number): Promise<Outcome> {
   try {
-    // One minute of slack before the minute the create was sent in, for rounding and clock drift.
-    let { found, incomplete } = await search(env, target, floorMinute(sentAt) - MINUTE_MS);
-    let unfiltered = "";
+    // Search from a minute before the minute the create was sent in, for clock drift. A page from
+    // that earlier minute is only ever offered as a candidate, never returned as this create's page.
+    const sentMinute = floorMinute(sentAt);
+    let { found, incomplete } = await search(env, target, sentMinute - MINUTE_MS);
+    let unverified = false;
     if (found.length) {
       try {
         const bot = await botUserId(env);
         found = found.filter((p) => (p.created_by as { id?: unknown } | undefined)?.id === bot);
       } catch {
-        unfiltered = " The integration's user couldn't be read, so pages created by others weren't ruled out.";
+        unverified = true;
       }
     }
+    const unfiltered = unverified ? " The integration's user couldn't be read, so pages created by others weren't ruled out." : "";
     if (found.length > 1) {
       const ids = found.map((p) => String(p.id)).join(", ");
-      return { outcome: "many", suffix: ` Several matching pages: ${ids}. Keep one, trash the rest.${unfiltered}` };
+      return { outcome: "many", suffix: ` Several matching pages: ${ids}. Check which one this create made before trashing any.${unfiltered}` };
     }
     // With results left unread, neither "none" nor "exactly one" can be claimed.
     if (incomplete) {
@@ -161,6 +186,16 @@ async function lookup(env: Env, target: CreateTarget, sentAt: number): Promise<O
       };
     }
     let page = found[0];
+    const earlier = !(Date.parse(String(page.created_time)) >= sentMinute);
+    if (unverified || earlier) {
+      const why = unverified
+        ? "who created it couldn't be checked"
+        : "it was created in the minute before this create was sent";
+      return {
+        outcome: "unconfirmed",
+        suffix: ` One possible match: ${String(page.id)}, but ${why}, so it isn't confirmed as this create's page. Check it before resending.`,
+      };
+    }
     if (target.kind === "page_id") {
       const id = String(page.id);
       try {
@@ -174,10 +209,26 @@ async function lookup(env: Env, target: CreateTarget, sentAt: number): Promise<O
       page,
       note:
         "The create got no usable reply. This page, with the same title and a matching creation time, was found under the parent; " +
-        `the create was not re-sent.${unfiltered}`,
+        "the create was not re-sent. If you also made a page with this title within the same minute, check this is the one you meant.",
     };
   } catch (e) {
     return { outcome: "failed", suffix: ` (lookup failed: ${shortReason(e)})` };
+  }
+}
+
+/** The lookup, or "failed" once LOOKUP_BUDGET_MS has passed. */
+async function withinBudget(work: Promise<Outcome>): Promise<Outcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<Outcome>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ outcome: "failed", suffix: ` (lookup failed: no answer within ${lookupBudgetMs / 1000} s)` }),
+      lookupBudgetMs,
+    );
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -197,7 +248,7 @@ export async function requestWithRecovery(env: Env, req: NotionRequest, shape: (
     if (!after) throw e;
     const started = Date.now();
     const target = createTarget(req.body);
-    const result = target ? await lookup(env, target, sentAt) : null;
+    const result = target ? await withinBudget(lookup(env, target, sentAt)) : null;
     logCall({ event: "create_recovery", outcome: result?.outcome ?? "skipped", ms: Date.now() - started });
     if (!result) throw e;
     if (result.outcome !== "found") {
@@ -241,4 +292,18 @@ export async function checkEditGuard(env: Env, req: { method: string; path: stri
   throw new Error(
     `Edit guard: the page's last_edited_time is ${typeof current === "string" ? current : "missing"}, not ${expected}. Nothing was sent; read the page again before editing. [class=conflict; not sent]`,
   );
+}
+
+/**
+ * Run the edit guard, then return the request set to run it again before any re-send after a 429,
+ * since the page may have changed during the wait. Without `expected`, `req` comes back as it was.
+ */
+export async function guardEdit<R extends { method: string; path: string }>(
+  env: Env,
+  req: R,
+  expected?: string,
+): Promise<R & { beforeRetry?: () => Promise<void> }> {
+  if (expected === undefined) return req;
+  await checkEditGuard(env, req, expected);
+  return { ...req, beforeRetry: () => checkEditGuard(env, req, expected) };
 }

@@ -1,14 +1,18 @@
 // Create recovery and the edit guard (src/recover.ts), against a fake Notion.
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { checkEditGuard, createTarget, MAX_TITLE, requestWithRecovery, resetRecoveryStateForTests } from "../src/recover.ts";
+import { schemaCache } from "../src/notion.ts";
+import { checkEditGuard, createTarget, guardEdit, MAX_TITLE, requestWithRecovery, resetRecoveryStateForTests } from "../src/recover.ts";
 
 const env = { NOTION_TOKEN: "t", NOTION_TIMEOUT_MS: "20" };
 const BOT = "bot-1";
 /** The moment every test's create is "sent": late in its minute. */
 const SENT = Date.parse("2026-11-28T12:00:59.000Z");
 
-beforeEach(() => resetRecoveryStateForTests());
+beforeEach(() => {
+  resetRecoveryStateForTests();
+  schemaCache.clear();
+});
 
 const title = (s) => [{ type: "text", text: { content: s } }];
 const createBody = (parent = { data_source_id: "ds1" }, props = { "Task name": { title: title("Ship it") } }) => ({
@@ -145,11 +149,16 @@ test("recovered_after names the original class: network and 5xx", async () => {
   }
 });
 
-test("a database parent is looked up on the database query path", async () => {
-  const seen = await notion({ ...slowCreate, "POST /v1/databases/db1/query": () => list([page("new-1")]) }, async () => {
+test("a database parent is looked up through its one data source", async () => {
+  const seen = await notion({ ...slowCreate, "GET /v1/databases/db1": () => reply({ object: "database", id: "db1", data_sources: [{ id: "ds9" }] }), "POST /v1/data_sources/ds9/query": () => list([page("new-1")]) }, async () => {
     assert.equal((await run(create(createBody({ database_id: "db1" })))).id, "new-1");
   });
   assert.equal(seen.count("POST /v1/pages"), 1);
+  assert.equal(seen.count("POST /v1/databases/db1/query"), 0);
+  const two = { object: "database", id: "db1", data_sources: [{ id: "ds8" }, { id: "ds9" }] };
+  await notion({ ...slowCreate, "GET /v1/databases/db1": () => reply(two) }, async () => {
+    await assert.rejects(run(create(createBody({ database_id: "db1" }))), /\(lookup failed: the database has 2 data sources, so the page's one isn't known\)$/);
+  });
 });
 
 test("a page parent: the minute window, the title, then one GET of the page", async () => {
@@ -208,7 +217,7 @@ test("no match: the original error and class, plus when the parent was checked",
 
 test("several matches: every id is named", async () => {
   const seen = await notion({ ...slowCreate, [QUERY]: () => list([page("a"), page("b")]) }, async () => {
-    await assert.rejects(run(create()), /class=timeout.* Several matching pages: a, b\. Keep one, trash the rest\.$/);
+    await assert.rejects(run(create()), /class=timeout.* Several matching pages: a, b\. Check which one this create made before trashing any\.$/);
   });
   assert.equal(seen.count("POST /v1/pages"), 1);
   assert.equal(seen.recovery[0].outcome, "many");
@@ -226,13 +235,50 @@ test("a same-titled page created by another user is ignored; the bot id is read 
   assert.equal(alone.count("POST /v1/pages"), 1);
 });
 
-test("an unreadable bot user skips that filter and says so", async () => {
+test("an unreadable bot user: a match is only a candidate, and the original error stands", async () => {
   const me = { "GET /v1/users/me": () => reply({ code: "restricted_resource", message: "no" }, 403) };
-  await notion({ ...slowCreate, ...me, [QUERY]: () => list([page("theirs", { by: "person" })]) }, async () => {
-    const value = await run(create());
-    assert.equal(value.id, "theirs");
-    assert.match(value.note, /weren't ruled out/);
+  const one = await notion({ ...slowCreate, ...me, [QUERY]: () => list([page("theirs", { by: "person" })]) }, async () => {
+    await assert.rejects(run(create()), (e) => {
+      assert.equal(e.cls, "timeout");
+      assert.match(e.message, / One possible match: theirs, but who created it couldn't be checked, so it isn't confirmed as this create's page\. Check it before resending\.$/);
+      return true;
+    });
   });
+  assert.equal(one.recovery[0].outcome, "unconfirmed");
+  await notion({ ...slowCreate, ...me, [QUERY]: () => list([page("a"), page("b", { by: "person" })]) }, async () => {
+    await assert.rejects(run(create()), /Several matching pages: a, b\. .*weren't ruled out\.$/);
+  });
+});
+
+test("a match from the minute before the create was sent is only a candidate", async () => {
+  const seen = await notion({ ...slowCreate, [QUERY]: () => list([page("prev", { at: "2026-11-28T11:59:00.000Z" })]) }, async () => {
+    await assert.rejects(run(create()), (e) => {
+      assert.equal(e.cls, "timeout");
+      assert.match(e.message, / One possible match: prev, but it was created in the minute before this create was sent, so it isn't confirmed/);
+      return true;
+    });
+  });
+  assert.equal(seen.count("POST /v1/pages"), 1);
+  assert.equal(seen.recovery[0].outcome, "unconfirmed");
+});
+
+test("a lookup that outlasts its time budget gives up with the original error", async () => {
+  resetRecoveryStateForTests(5);
+  // A read timeout long enough that the slow query is answered once, not retried.
+  const slowEnv = { ...env, NOTION_TIMEOUT_MS: "1000" };
+  const late = () => new Promise((r) => setTimeout(() => r(list([page("new-1")])), 60));
+  const seen = await notion({ "POST /v1/pages": () => reply({}, 502), [QUERY]: late }, async () => {
+    await assert.rejects(requestWithRecovery(slowEnv, create(), (d) => d), (e) => {
+      assert.match(e.message, /Notion API 502/);
+      assert.match(e.message, / \(lookup failed: no answer within 0\.005 s\)$/);
+      return true;
+    });
+    // Let the abandoned read finish against the fake before the real fetch is put back.
+    await new Promise((r) => setTimeout(r, 150));
+  });
+  assert.equal(seen.recovery[0].outcome, "failed");
+  assert.equal(seen.count(QUERY), 1);
+  assert.equal(seen.count("POST /v1/pages"), 1);
 });
 
 test("a failing lookup keeps the original error and class", async () => {
@@ -342,6 +388,27 @@ test("guard: a failed read of the page fails the call with its error and sends n
     await assert.rejects(guarded(patch(), "2026-11-28T12:00:00.000Z"), /Notion API 404 object_not_found: gone/);
   });
   assert.deepEqual(seen.calls.map((c) => c.key), [GET]);
+});
+
+test("guard: a PATCH refused with a 429 is checked again before it is re-sent", async () => {
+  const PATCH = "PATCH /v1/pages/p1";
+  const limited = () => new Response(JSON.stringify({ code: "rate_limited", message: "slow down" }), { status: 429, headers: { "Retry-After": "0" } });
+  const expected = "2026-11-28T12:00:00.000Z";
+  // Unchanged during the wait: the PATCH goes again.
+  let n = 0;
+  const same = await notion({ [GET]: stamped(expected), [PATCH]: () => (n++ ? reply({ id: "p1" }) : limited()) }, async () => {
+    assert.deepEqual(await run(await guardEdit(env, patch(), expected)), { id: "p1" });
+  });
+  assert.deepEqual(same.calls.map((c) => c.key), [GET, PATCH, GET, PATCH]);
+  // Edited during the wait: class=conflict, and the PATCH is not re-sent.
+  let at = expected;
+  const changed = await notion(
+    { [GET]: () => reply({ ...page("p1"), last_edited_time: at }), [PATCH]: () => ((at = "2026-11-28T12:01:00.000Z"), limited()) },
+    async () => {
+      await assert.rejects(run(await guardEdit(env, patch(), expected)), /last_edited_time is 2026-11-28T12:01:00\.000Z.*\[class=conflict/);
+    },
+  );
+  assert.deepEqual(changed.calls.map((c) => c.key), [GET, PATCH, GET]);
 });
 
 test("guard: without expect_last_edited_time nothing extra is read", async () => {

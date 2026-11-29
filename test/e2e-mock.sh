@@ -24,5 +24,5 @@ SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/bundle-e2e.mjs &&
 SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/beta-e2e.mjs &&
 SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/format-e2e.mjs &&
 SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/timeout-e2e.mjs &&
-SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/metadata-e2e.mjs
+SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/metadata-e2e.mjs &&
 SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/recover-e2e.mjs

@@ -199,7 +199,14 @@ export function errorTag(status: number, code: string | undefined, retryAfter: s
 
 export async function fetchWithRetry(
   doFetch: DoFetch,
-  opts: { idempotent: boolean; sleep?: (ms: number) => Promise<void>; random?: () => number; timeoutMs?: number },
+  opts: {
+    idempotent: boolean;
+    sleep?: (ms: number) => Promise<void>;
+    random?: () => number;
+    timeoutMs?: number;
+    /** Runs before a 429 is re-sent; throwing stops the retry with that error. */
+    beforeRetry?: () => Promise<void>;
+  },
 ): Promise<{ res: Response; retries: number }> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const random = opts.random ?? Math.random;
@@ -258,6 +265,7 @@ export async function fetchWithRetry(
         if (waited + w <= MAX_TOTAL_WAIT_S) {
           waited += w;
           await sleep(w * 1000);
+          await opts.beforeRetry?.();
           continue;
         }
       } else if (RETRY_5XX.includes(res.status) && opts.idempotent && !last) {
