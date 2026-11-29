@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (ideas 10-12 release)
+## Unreleased (planned 1.12.0)
 
 ### Added
 
@@ -16,6 +16,82 @@
   a query value may contain `/` and where it ends can't be known: pass the bare id, or drop the
   link's `?query`. A path link whose query ends the path or stops at a `#fragment` still works, and
   a body id value is parsed whole. Before, Notion answered 400 or 404.
+
+## 1.10.0
+
+The endpoint spec is now built from Notion's published OpenAPI spec, with a drift check.
+
+### Added
+
+- **Imported endpoints** in `notion_find_endpoints`, such as views, file uploads, meeting notes,
+  database create and update, and comment get, update and delete. OAuth endpoints are left out.
+- `npm run spec:refresh` rebuilds `src/notion-openapi.json` and `spec/spec-lock.json` from
+  `developers.notion.com/openapi.json` (`--from <file>` uses a saved copy).
+- `npm run spec:check` reports drift from the committed spec and lock: a new latest API version,
+  added, removed and changed operations, and frozen operations that changed upstream. Exit 0 no
+  drift, 1 drift, 2 the source couldn't be fetched or parsed.
+- **Schema lookups by `$ref`**: pass a `#/components/...` `$ref` left in an `operation_id` reply as
+  `operation_id` to get that schema, resolved and capped the same way. A reply that still holds a
+  `$ref` says so in its `note`.
+
+### Changed
+
+- **Spec source**: the 24 operations from the makenotion/notion-mcp-server file are frozen
+  (`spec/policy.json`), with unchanged schemas and `Notion-Version`; everything else comes from
+  Notion's spec. **`notion_request` sends `Notion-Version: 2026-03-11` for the imported
+  endpoints**, which got the default `2025-09-03` before. That version is breaking (for example
+  `archived` became `in_trash`), so a caller of, say, `PATCH /v1/databases/{id}` must use the new
+  shapes. Paths in neither list still get `2025-09-03`.
+- **`operation_id` lookups are capped at 6,000 characters.** A bigger schema comes back with
+  `trimmed: true` and a note, with nested schemas left as `$ref` names (and, for a very large
+  inline schema, descriptions and deeper detail left out). Smaller results are unchanged.
+- Endpoints whose body must be a multipart file upload (sending a file upload's bytes, uploading a
+  skill) say in their summary that `notion_request` can't send them; it sends JSON only.
+- `spec:refresh` refuses to write when Notion's latest API version isn't `importedVersion` in
+  `spec/policy.json`, so imported schemas and their `Notion-Version` header can't drift apart.
+
+## 1.9.0
+
+Reads survive more transient Notion failures, and a rejected request body points at its schema.
+
+### Added
+
+- **400 schema hint**: a `validation_error` now ends with "For this endpoint's parameters and body
+  schema, call notion_find_endpoints with operation_id=<id>." when the method and path name one
+  endpoint in the spec. A template without parameters that matches exactly wins over one with a
+  `{parameter}` (`/v1/users/me` is `get-self`, not `get-user`); paths that match none or several
+  get no hint.
+
+### Changed
+
+- **500 and 529 are retried for reads**, like 502/503/504. Writes are still never re-sent on a 5xx.
+  A schema write that gets any of them now turns the schema cache off for 5 minutes (`suspect`),
+  as 502/503/504 already did. A 529 (`service_overload`) read with a usable `Retry-After` header
+  (or body `retry_after` without one) waits that long, like a 429 and under the same 20 s budget,
+  instead of the jitter backoff; without either it gets the backoff.
+- **A 429 without a usable `Retry-After` header** waits as long as the error body's
+  `additional_data.retry_after` says (same caps; 1 s if that is missing too). That value is read
+  as Notion documents it, a string of whole seconds (`"7"`), or as a number. A numeric header
+  wins, including `Retry-After: 0`, which now retries at once instead of waiting 1 s. When the
+  retries run out, the error's `retry_after=<n>s` tag also comes from the body if the header had none.
+- **5xx and network backoff has full jitter**: a random wait between 0 and the old fixed delay.
+  429 waits are unchanged.
+
+## 1.8.0
+
+Tool metadata: display titles, read-only hints, and 2026-07-28 cache hints for the tool list.
+
+### Added
+
+- **Tool titles**: `notion_find_endpoints` is "Find Notion endpoints", `notion_request` "Call the
+  Notion API", `governance_bundle` "Governance bundle".
+- **Read-only hints**: `notion_find_endpoints` has `readOnlyHint: true, openWorldHint: false` (it
+  only searches the bundled spec); `governance_bundle` has `readOnlyHint: true`. `notion_request`
+  has none, since it can write and delete.
+- **Cache hints** (2026-07-28 revision only): `tools/list` and `server/discover` carry
+  `ttlMs: 300000` and `cacheScope: "private"`, set through the SDK's `cacheHints` server option.
+  The tool list only changes on a deploy, so a client may see a new one up to 5 minutes late.
+  2025-era replies are unchanged.
 
 ## 1.7.0
 
