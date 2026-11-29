@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.10.0
+
+The endpoint spec is now built from Notion's published OpenAPI spec, with a drift check.
+
+### Added
+
+- **Imported endpoints** in `notion_find_endpoints`, such as views, file uploads, meeting notes,
+  database create and update, and comment get, update and delete. OAuth endpoints are left out.
+- `npm run spec:refresh` rebuilds `src/notion-openapi.json` and `spec/spec-lock.json` from
+  `developers.notion.com/openapi.json` (`--from <file>` uses a saved copy).
+- `npm run spec:check` reports drift from the committed spec and lock: a new latest API version,
+  added, removed and changed operations, and frozen operations that changed upstream. Exit 0 no
+  drift, 1 drift, 2 the source couldn't be fetched or parsed.
+- **Schema lookups by `$ref`**: pass a `#/components/...` `$ref` left in an `operation_id` reply as
+  `operation_id` to get that schema, resolved and capped the same way. A reply that still holds a
+  `$ref` says so in its `note`.
+
+### Changed
+
+- **Spec source**: the 24 operations from the makenotion/notion-mcp-server file are frozen
+  (`spec/policy.json`), with unchanged schemas and `Notion-Version`; everything else comes from
+  Notion's spec. **`notion_request` sends `Notion-Version: 2026-03-11` for the imported
+  endpoints**, which got the default `2025-09-03` before. That version is breaking (for example
+  `archived` became `in_trash`), so a caller of, say, `PATCH /v1/databases/{id}` must use the new
+  shapes. Paths in neither list still get `2025-09-03`.
+- **`operation_id` lookups are capped at 6,000 characters.** A bigger schema comes back with
+  `trimmed: true` and a note, with nested schemas left as `$ref` names (and, for a very large
+  inline schema, descriptions and deeper detail left out). Smaller results are unchanged.
+- Endpoints whose body must be a multipart file upload (sending a file upload's bytes, uploading a
+  skill) say in their summary that `notion_request` can't send them; it sends JSON only.
+- `spec:refresh` refuses to write when Notion's latest API version isn't `importedVersion` in
+  `spec/policy.json`, so imported schemas and their `Notion-Version` header can't drift apart.
+
 ## 1.9.0
 
 Reads survive more transient Notion failures, and a rejected request body points at its schema.

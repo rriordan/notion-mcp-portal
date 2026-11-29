@@ -16,6 +16,7 @@ import { hoistFilterProperties, parseBody } from "./body";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
 import { OPS } from "./ops";
 import { fetchFitted, withPageSize } from "./paging";
+import { describeComponent, describeOperation } from "./resolve";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
 import { SECTIONS, buildBundle, fitBundle } from "./governance";
@@ -30,21 +31,6 @@ const MAX_MATCHES = 8; // endpoints returned per notion_find_endpoints search
 const fitHints = new Map<string, number>();
 /** 2026-07-28 cache hint for tools/list and server/discover: the tool list only changes on a deploy; private because every caller is behind Access. */
 const LIST_CACHE_TTL_MS = 300_000;
-
-/** Resolve local $refs (depth-limited) so the model sees concrete schemas. */
-function resolveRefs(node: unknown, depth = 0): unknown {
-  if (depth > 8 || node === null || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((n) => resolveRefs(n, depth + 1));
-  const obj = node as Record<string, unknown>;
-  if (typeof obj.$ref === "string" && obj.$ref.startsWith("#/")) {
-    const target = obj.$ref
-      .slice(2)
-      .split("/")
-      .reduce<unknown>((acc, key) => (acc as Record<string, unknown> | undefined)?.[key], S);
-    return resolveRefs(target, depth + 1);
-  }
-  return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, resolveRefs(v, depth + 1)]));
-}
 
 const QueryScalar = z.union([z.string(), z.number(), z.boolean()]);
 
@@ -66,21 +52,19 @@ function buildServer(env: Env): McpServer {
         "Returns the top 8 matches. Call this before notion_request when unsure of the path or body shape.",
       inputSchema: {
         query: z.string().optional().describe("Keywords to match against path, summary and operationId"),
-        operation_id: z.string().optional().describe("Return the full schema for this operationId"),
+        operation_id: z.string().optional().describe("Return the full schema for this operationId, or for a #/components/... $ref left in an earlier reply"),
       },
     },
     timed("notion_find_endpoints", async ({ query, operation_id }: { query?: string; operation_id?: string }) => {
+      if (operation_id?.startsWith("#/components/")) {
+        const out = describeComponent(S, operation_id);
+        return out ? text(out) : text(`No component "${operation_id}"`, true);
+      }
       if (operation_id) {
         const op = OPS.find((o) => o.operationId === operation_id);
         if (!op) return text(`No endpoint with operationId "${operation_id}"`, true);
         const raw = op.raw as { parameters?: unknown; requestBody?: unknown };
-        return text({
-          method: op.method,
-          path: op.path,
-          summary: op.summary,
-          parameters: resolveRefs(raw.parameters),
-          requestBody: resolveRefs(raw.requestBody),
-        });
+        return text(describeOperation(S, { method: op.method, path: op.path, summary: op.summary }, raw));
       }
       const words = (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
       const scored = OPS.map((o) => {

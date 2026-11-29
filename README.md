@@ -82,7 +82,7 @@ There are three layers of auth, and each has one job:
 
 | Tool | What it does |
 |---|---|
-| `notion_find_endpoints` | Keyword search over the bundled Notion OpenAPI spec (top 8 matches). Pass `operation_id` to get one endpoint's full parameter and body schema, with `$ref`s resolved. |
+| `notion_find_endpoints` | Keyword search (top 8 matches) over a bundled spec built from [Notion's published OpenAPI spec](https://developers.notion.com/openapi.json): 65 operations, which is every one it published on 2026-11-28 except the 3 OAuth ones. Pass `operation_id` to get one endpoint's parameter and body schema, with `$ref`s resolved. A `$ref` left in a reply (`#/components/...`) can be passed as `operation_id` to look it up. Upload endpoints that take a multipart body say so in their summary, because `notion_request` only sends JSON. A reply is capped at 6,000 characters: a bigger schema is marked `trimmed` and leaves nested schemas as `$ref` names. |
 | `notion_request` | Calls any Notion API endpoint (`method`, `path`, `query`, `body`). Row queries (`POST /v1/data_sources/{id}/query`, `POST /v1/databases/{id}/query`) return `format: "values"` by default: each row as `{ id, url, last_edited_time, props: { Name: value } }` with empty properties left out and formulas and rollups computed (a 2-row query on a 40-property data source is about 1,950 characters, against 5,602 in compact). Everything else (search, page reads, writes) returns compact results by default: nulls, property and option ids, and rich-text formatting are dropped, and a Notion-hosted file's signed link (`file: { url, expiry_time }`, which expires hourly) is replaced by a short marker, keeping its `name` and `caption`; external and `file_upload` files are left as they are. Pass `format: "compact"` on a row query for the full page objects; `format: "raw"` returns Notion's full JSON, file links included. An explicit `format` always wins. Page Markdown comes back as plain Markdown. A list over 24,000 characters is fetched again with a smaller `page_size` (reported as `page_size_reduced_to`), so rows are whole and `next_cursor` skips nothing; other long reads end with a marker giving the `offset` for the next part. A query array repeats the key, so `{ filter_properties: ["Name", "Status"] }` returns only those properties. Opt-in Notion API betas go in `betas` and are sent as the `Notion-Beta` header; only allowlisted flags are accepted (today `status-group-filters-2026-10-06`, for `group_equals` / `group_does_not_equal` status filters), and a request without `betas` sends no beta header. Sets the right `Notion-Version` per endpoint, retries 429s (and, for reads, 500/502/503/504/529 and network failures, with jittered backoff), times out each call (10 s for reads, tried once more; 30 s for writes, which are never re-sent: the error says the write may have landed and to read it back first), caches database and data source schemas for 5 minutes, and returns Notion's error code and message plus a `[class=…; retryable|not retryable]` tag so the model can self-correct. A `400 validation_error` also names the `operation_id` to look up with `notion_find_endpoints`, when the method and path match one endpoint. |
 | `governance_bundle` | *Optional; listed only when `GOVERNANCE_README_ID` is set.* One read-only call for what an agent loads at session start: the governance README's Markdown, the Activity Log's field list (name, type, options, description), and the `Adopted` Preferences rows for a `scope` plus `Whole workspace` (`Preference`, `Strength`, `Scope` only). Optional `guides` and `schemas` (up to 3 names each) add guide pages and store field lists; optional `sections` picks which of `readme`, `activity_log_fields` and `preferences` come back (`[]` = only the named guides and schemas). The README, guides and Preferences rows are read live on every call; store schemas come from the 5-minute schema cache, so they may be up to 5 minutes old after an edit made outside this Worker (an edit through `notion_request` on the same isolate is seen at once). `fresh: true` reads them live, and a cached Preferences schema that rejects the `scope` is re-read live once before the error is returned. Stores and guides are found through the README's own tables, so no IDs live in code. `errors` is always the first key: a part that couldn't be read is `null` with its reason there, and an unknown `scope` lists the valid ones. A bundle over 24,000 characters stays valid JSON: whole sections go in (the core first, then schemas, then guides) and the rest is named in `pending`, which is exactly the arguments of the call that returns it. A single guide or README too long for any reply is `null`, with the `notion_request` call that reads it in `errors`. |
 
@@ -97,6 +97,21 @@ Each Notion call writes one `notion_call` log line (method, path, status, `ms`, 
 - `status`, `ms`, `retries`, and `code` on a Notion error; `error: "network"` when no reply came, or `error: "timeout"` when no complete reply came in time (both with `status: 0`), or `error: "reply_lost"` with the real 2xx `status` when a write was confirmed but its reply body was lost (it landed; find it by a stable identifier, don't resend); `betas` when the call sent any.
 
 Any write to a database or data source (other than a query) clears the whole schema cache, and so does a page create or update that sets properties (it can add a select option).
+
+## Keeping the Notion spec current
+
+`src/notion-openapi.json` is generated; don't hand-edit it.
+
+```bash
+npm run spec:refresh   # rebuild the spec and spec/spec-lock.json from Notion's published spec
+npm run spec:check     # report drift without writing: exit 0 none, 1 drift, 2 couldn't check
+```
+
+Both take `-- --from <file>` to use a saved copy of Notion's spec, and `spec:check` takes `--json`. Exit 2 usually means the source couldn't be fetched or parsed, which can also mean Notion moved the file.
+
+- **Frozen operations.** The 24 operations listed in [`spec/policy.json`](spec/policy.json) are copied from the current file, with their schemas and `Notion-Version`. Everything else is imported from Notion's spec with `Notion-Version: 2026-03-11`, long descriptions trimmed and response schemas left out. OAuth paths are excluded.
+- **Why frozen.** Notion's spec documents only the latest API version, and 2026-03-11 is breaking: `after` became `position` when appending children, `archived` became `in_trash`, and `transcription` became `meeting_notes`. Callers of the frozen operations keep working as before. To move one to the new version, take it out of `frozen` and refresh.
+- **Drift.** A weekly GitHub job runs the check and opens an issue when Notion's spec has changed. A frozen operation marked "review" changed upstream; the shipped spec keeps the old definition.
 
 ## Security model
 
@@ -172,4 +187,4 @@ Two things that cost a step in practice:
 
 ## License
 
-MIT. `src/notion-openapi.json` comes from [makenotion/notion-mcp-server](https://github.com/makenotion/notion-mcp-server) (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT. `src/notion-openapi.json` is generated from Notion's published OpenAPI spec; its frozen operations come from [makenotion/notion-mcp-server](https://github.com/makenotion/notion-mcp-server) (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
