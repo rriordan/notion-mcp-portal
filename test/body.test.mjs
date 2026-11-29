@@ -157,3 +157,13 @@ test("a request without body.filter_properties is returned as is", () => {
   const noBody = { method: "GET", path: "/v1/pages/x" };
   assert.equal(hoistFilterProperties(noBody), noBody);
 });
+
+test("a plain-text title or a list that only looks like JSON stays a string", () => {
+  // POST /v1/meeting_notes takes title as a plain string.
+  assert.deepEqual(parseBody({ title: "[2025, 2026]" }), { title: "[2025, 2026]" });
+  assert.deepEqual(parseBody({ title: '{"plan":"q1"}' }), { title: '{"plan":"q1"}' });
+  assert.deepEqual(parseBody({ children: "[]" }), { children: "[]" });
+  assert.deepEqual(parseBody({ sorts: '["Name"]' }), { sorts: '["Name"]' });
+  const rich = [{ type: "text", text: { content: "Q1" } }];
+  assert.deepEqual(parseBody({ title: JSON.stringify(rich) }), { title: rich });
+});

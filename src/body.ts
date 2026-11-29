@@ -23,6 +23,7 @@ export function parseBody(body: unknown): unknown {
  * object". A string is parsed in only two places:
  * - at the top level of the body, for the keys in TOP_LEVEL_KEYS;
  * - anywhere inside the filter subtree, for and, or and filter (compound filters).
+ * A list is unwrapped only when every item is an object, and title only to a list.
  * Nothing else is unwrapped at depth. Matching key names at every depth kept hitting fields
  * Notion takes as plain text (property and option descriptions, a views API chart
  * configuration.caption), so rich_text, caption, description, nested children, property
@@ -46,8 +47,14 @@ function parseNested(s: string): object | undefined {
       return undefined;
     }
   }
-  return value !== null && typeof value === "object" ? value : undefined;
+  if (value === null || typeof value !== "object") return undefined;
+  // Every list these keys take (sorts, children, title, and/or) holds objects, so a list of
+  // anything else (a meeting note's plain-text title "[2025, 2026]") stays the string it was.
+  if (Array.isArray(value) && !(value.length > 0 && value.every(isObject))) return undefined;
+  return value;
 }
+
+const isObject = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** Top level only. Returns value itself when nothing changed, else a copy; never mutates the input. */
 function unwrapNested(value: unknown): unknown {
@@ -55,7 +62,11 @@ function unwrapNested(value: unknown): unknown {
   let out: Record<string, unknown> | undefined;
   for (const [key, item] of Object.entries(value)) {
     let next: unknown = item;
-    if (typeof item === "string" && TOP_LEVEL_KEYS.has(key)) next = parseNested(item) ?? item;
+    if (typeof item === "string" && TOP_LEVEL_KEYS.has(key)) {
+      const parsed = parseNested(item);
+      // title is rich text, a list; a plain-text title (meeting notes) that looks like an object stays.
+      if (parsed && (key !== "title" || Array.isArray(parsed))) next = parsed;
+    }
     if (key === "filter") next = unwrapFilter(next, 0);
     if (next !== item) (out ??= { ...value })[key] = next;
   }

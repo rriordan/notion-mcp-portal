@@ -9,7 +9,8 @@
   rejected with 400 validation_error. A string is now parsed in two places only: at the top
   level of the body for `filter`, `sorts`, `properties`, `children`, `parent`, `icon`, `cover`
   and `title`, and anywhere inside `filter` for `and`, `or` and `filter` (compound filters).
-  It must parse to an object or array. Nothing else is unwrapped at depth, so page text,
+  It must parse to an object, or to a list whose items are all objects (`title` only to a list), so a
+  plain-text meeting note title such as `[2025, 2026]` stays as sent. Nothing else is unwrapped at depth, so page text,
   `rich_text`, captions (including a chart view's `configuration.caption`), descriptions,
   nested `children`, property values and filter values stay as sent; a string that doesn't
   parse is passed on so Notion's error names the field.
