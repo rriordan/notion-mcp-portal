@@ -379,7 +379,8 @@ export function fitBundle(bundle: Bundle, scope?: string, fresh?: boolean, budge
   for (const it of items) {
     if (isNull(it)) continue;
     const own = sectionOf(it);
-    const replayErrors = errors.filter((e) => e.section === "readme" || e.section === own).map((e) => worded(e, "returned"));
+    // Only what the read raised recurs: a fallback added while fitting this reply does not.
+    const replayErrors = bundle.errors.filter((e) => e.section === "readme" || e.section === own).map((e) => worded(e, "returned"));
     const placed = it.kind === "sections" ? { [it.name]: it.value } : { [it.kind]: { [it.name]: it.value } };
     if (size({ errors: replayErrors, ...placed }) > budget) giveUp(it, REPLAY_WHY);
   }
@@ -406,6 +407,17 @@ export function fitBundle(bundle: Bundle, scope?: string, fresh?: boolean, budge
     return out as unknown as Bundle;
   };
 
+  /** Fallbacks can push a reply of nulls past the cap; shorten the longest messages so it fits. */
+  const capErrors = (out: Bundle): Bundle => {
+    for (let over = size(out) - budget; over > 0; over = size(out) - budget) {
+      const e = out.errors.reduce((m, x) => (x.message.length > m.message.length ? x : m));
+      if (e.message.length <= 40) break;
+      const i = out.errors.indexOf(e);
+      out.errors[i] = { ...e, message: `${e.message.slice(0, Math.max(40, e.message.length - over - 1))}…` };
+    }
+    return out;
+  };
+
   for (;;) {
     const keep = new Set(items.filter(isNull));
     for (const it of items) {
@@ -416,7 +428,10 @@ export function fitBundle(bundle: Bundle, scope?: string, fresh?: boolean, budge
     // A reply that returns nothing new would make its pending the call it answers, word for word,
     // so following pending would never end. Give up on the first item left over, then refill.
     const left = items.filter((it) => !keep.has(it));
-    if (!left.length || items.some((it) => keep.has(it) && !isNull(it))) return build(keep);
+    // A pending that asks for fewer items than this call is progress, so it ends too.
+    if (!left.length || left.length < items.length || items.some((it) => keep.has(it) && !isNull(it))) {
+      return capErrors(build(keep));
+    }
     giveUp(left[0], REPLAY_WHY);
   }
 }

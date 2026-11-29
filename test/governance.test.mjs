@@ -707,3 +707,28 @@ test("a failed preferences section does not also claim to return rows", async ()
   assert.equal(b.errors.length, 1);
   assert.match(b.errors[0].message, /Unknown scope/);
 });
+
+test("fitBundle: a reply of nulls and fallbacks still fits the cap", () => {
+  const b = { ...core(), errors: [{ section: "readme", message: x(4700) }], guides: { A: guide(2000) } };
+  const out = fitBundle(b, undefined, undefined, BUDGET);
+  assert.ok(fits(out), `reply is ${JSON.stringify(out).length} chars`);
+  assert.ok(out.errors.some((e) => e.message.endsWith("…")));
+});
+
+test("fitBundle: a pending that asks for fewer items than the call is kept", () => {
+  // A falls back because its own warning recurs beside it; that fallback leaves no room for B now.
+  const b = { errors: [{ section: "guides.A", message: x(2600) }], guides: { A: guide(2500), B: guide(2300) } };
+  const out = fitBundle(b, undefined, undefined, BUDGET);
+  assert.equal(out.guides.A, null);
+  assert.deepEqual(out.pending, { sections: [], guides: ["B"] });
+  const rest = fitBundle({ errors: [], guides: { B: guide(2300) } }, undefined, undefined, BUDGET);
+  assert.equal(rest.guides.B.markdown.length, 2300);
+});
+
+test("fitBundle: a README fallback added while fitting doesn't count as a recurring warning", () => {
+  // The README notes (950 chars) recur; the README's own size fallback is added only now.
+  const b = { ...core(), errors: [{ section: "readme", message: x(950) }], readme: { id: "r", markdown: x(6000) }, guides: { A: guide(3900) } };
+  const out = fitBundle(b, undefined, undefined, BUDGET);
+  assert.equal(out.readme.markdown, null);
+  assert.ok(out.guides?.A === undefined || out.guides.A !== null, "A is returned or pending, not given up");
+});
