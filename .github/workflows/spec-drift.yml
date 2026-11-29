@@ -1,0 +1,59 @@
+name: spec-drift
+
+# Weekly check that our bundled Notion spec still matches Notion's published one
+# (https://developers.notion.com/openapi.json). On drift, or when the file can't be
+# fetched, it opens an issue (or comments on the open one) with the report.
+# The script uses Node built-ins only, so no npm install is needed.
+
+on:
+  schedule:
+    - cron: "17 14 * * 1" # Mondays 14:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: spec-drift
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Compare with Notion's published spec
+        id: check
+        run: |
+          set +e
+          node scripts/spec-refresh.mjs --check > report.md 2>&1
+          rc=$?
+          set -e
+          cat report.md
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" -gt 2 ]; then exit "$rc"; fi
+      - name: Open or update the drift issue
+        if: steps.check.outputs.rc != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC: ${{ steps.check.outputs.rc }}
+        run: |
+          if [ "$RC" = "2" ]; then
+            title="Notion spec check failed"
+            lead="The weekly check couldn't fetch or read Notion's published spec. Notion may have moved the file."
+          else
+            title="Notion API spec drift"
+            lead="Notion's published spec has changed. Run npm run spec:refresh, review the diff, and open a PR."
+          fi
+          { echo "$lead"; echo; cat report.md; echo; echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"; } > body.md
+          num=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi

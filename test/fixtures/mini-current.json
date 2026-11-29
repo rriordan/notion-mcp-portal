@@ -1,0 +1,71 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Notion API",
+    "version": "2.0.0",
+    "description": "Mini current spec",
+    "license": { "name": "MIT", "url": "https://example.com/license" }
+  },
+  "servers": [{ "url": "https://api.notion.com" }],
+  "components": {
+    "securitySchemes": { "bearerAuth": { "type": "http", "scheme": "bearer" } },
+    "parameters": {
+      "notionVersion": {
+        "name": "Notion-Version",
+        "in": "header",
+        "required": false,
+        "schema": { "type": "string", "default": "2025-09-03" }
+      }
+    },
+    "schemas": {
+      "richTextRequest": {
+        "type": "object",
+        "required": ["text"],
+        "properties": { "text": { "type": "string" } }
+      },
+      "idRequest": { "type": "string", "format": "uuid" },
+      "titleRequest": { "type": "array", "items": { "$ref": "#/components/schemas/richTextRequest" } }
+    }
+  },
+  "security": [{ "bearerAuth": [] }],
+  "tags": [{ "name": "Pages" }],
+  "paths": {
+    "/v1/pages/{page_id}": {
+      "description": "A path-level key that must survive",
+      "patch": {
+        "summary": "Update page",
+        "description": "A frozen description that is much longer than three hundred characters and must never be trimmed. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "operationId": "patch-page",
+        "parameters": [
+          { "name": "page_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "$ref": "#/components/parameters/notionVersion" }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": { "$ref": "#/components/schemas/titleRequest" },
+                  "id": { "$ref": "#/components/schemas/idRequest" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "ok" } }
+      }
+    },
+    "/v1/pages/{page_id}/markdown": {
+      "get": {
+        "summary": "Retrieve markdown",
+        "operationId": "retrieve-a-comment",
+        "parameters": [
+          { "name": "page_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "Notion-Version", "in": "header", "required": true, "schema": { "type": "string", "default": "2026-03-11" } }
+        ],
+        "responses": { "200": { "description": "ok" } }
+      }
+    }
+  }
+}

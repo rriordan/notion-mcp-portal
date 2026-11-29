@@ -1,0 +1,89 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Notion Public API", "version": "1.0.0" },
+  "components": {
+    "securitySchemes": { "bearerAuth": { "type": "http", "scheme": "bearer" } },
+    "parameters": {
+      "notionVersion": {
+        "name": "Notion-Version",
+        "in": "header",
+        "required": true,
+        "schema": { "type": "string", "enum": ["2026-03-11"] }
+      },
+      "viewId": { "name": "view_id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/idRequest" } }
+    },
+    "schemas": {
+      "richTextRequest": {
+        "type": "object",
+        "required": ["text"],
+        "properties": { "text": { "type": "string" }, "annotations": { "$ref": "#/components/schemas/annotationRequest" } }
+      },
+      "annotationRequest": { "type": "object", "properties": { "bold": { "type": "boolean" } } },
+      "idRequest": { "format": "uuid", "type": "string" },
+      "titleRequest": { "type": "array", "items": { "$ref": "#/components/schemas/richTextRequest" } },
+      "viewRequest": {
+        "type": "object",
+        "description": "LONG yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "properties": {
+          "description": { "type": "string", "description": "short" },
+          "name": { "$ref": "#/components/schemas/titleRequest" },
+          "owner": { "$ref": "#/components/schemas/idRequest" },
+          "layout": {
+            "oneOf": [{ "$ref": "#/components/schemas/tableLayout" }],
+            "discriminator": { "propertyName": "type", "mapping": { "table": "#/components/schemas/tableLayout" } }
+          }
+        }
+      },
+      "tableLayout": { "type": "object", "properties": { "type": { "const": "table" } } },
+      "responseOnly": { "type": "object" },
+      "unused": { "type": "object" },
+      "oauthRequest": { "type": "object" }
+    }
+  },
+  "paths": {
+    "/v1/views": {
+      "get": {
+        "summary": "List views",
+        "operationId": "list-views",
+        "description": "ZZZZ zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "x-codeSamples": [{ "lang": "js", "source": "sample" }],
+        "parameters": [{ "$ref": "#/components/parameters/notionVersion" }],
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/responseOnly" } } } } }
+      }
+    },
+    "/v1/views/{view_id}": {
+      "parameters": [{ "$ref": "#/components/parameters/viewId" }],
+      "patch": {
+        "summary": "Update a view",
+        "operationId": "patch-page",
+        "parameters": [{ "name": "Notion-Version", "in": "header", "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/viewRequest" } } } },
+        "responses": { "200": { "description": "ok" } }
+      }
+    },
+    "/v1/pages/{page_id}": {
+      "patch": {
+        "summary": "Update page (new version)",
+        "operationId": "update-page",
+        "parameters": [{ "$ref": "#/components/parameters/notionVersion" }],
+        "responses": { "200": { "description": "ok" } }
+      },
+      "get": {
+        "summary": "Retrieve page",
+        "operationId": "retrieve-a-page",
+        "parameters": [
+          { "name": "page_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "$ref": "#/components/parameters/notionVersion" }
+        ],
+        "responses": { "200": { "description": "ok" } }
+      }
+    },
+    "/v1/oauth/token": {
+      "post": {
+        "operationId": "create-a-token",
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/oauthRequest" } } } },
+        "responses": { "200": { "description": "ok" } }
+      }
+    }
+  }
+}
