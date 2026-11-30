@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { notionRequest, resetSchemaStateForTests } from "../src/notion.ts";
+import { closestName, unknownPropertyIn } from "../src/props.ts";
 import { errorTag } from "../src/retry.ts";
 
 const DB = "fa4a3692-1dad-411e-84e4-d8c7eeb0d664";
@@ -229,6 +230,70 @@ test("a Notion link as the path is refused with the reads to make, and nothing i
     });
   });
   assert.deepEqual(seen, []);
+});
+
+// --- review fixes (1.14.0) -----------------------------------------------------------------------
+const withProps = (...names) => ({ object: "data_source", id: DS, properties: Object.fromEntries(names.map((n, i) => [n, { id: `p${i}`, name: n, type: "rich_text" }])) });
+
+/** GETs of the data source answer `schemas` in turn (the last one repeats); other calls get `message`. */
+function schemaSequence(message, schemas, seen) {
+  let i = 0;
+  return async (url, init) => {
+    seen.push(`${init.method} ${new URL(url).pathname}`);
+    if (init.method === "GET") return new Response(JSON.stringify(schemas[Math.min(i++, schemas.length - 1)]), { status: 200 });
+    return invalid(message);
+  };
+}
+
+test("unknown property: a cached schema that still has the rejected name is read again live", async () => {
+  const seen = [];
+  const call = { ...QUERY, body: { filter: { property: "Status", status: { equals: "Done" } } } };
+  await withFetch(schemaSequence("Could not find property with name or id: Status", [withProps("Task", "Status", "Due"), withProps("Task", "State", "Due")], seen), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, call), (e) => {
+      assert.ok(e.message.includes(" Properties in this data source: Task, State, Due."), e.message);
+      assert.ok(!e.message.includes("Closest to \"Status\": Status."), e.message);
+      return true;
+    });
+  });
+  assert.deepEqual(seen.filter((s) => s.startsWith("GET")).length, 2);
+});
+
+test("unknown property: if the live read still has the rejected name, the error is unchanged", async () => {
+  const seen = [];
+  const message = "Could not find property with name or id: Status";
+  const call = { ...QUERY, body: { filter: { property: "Status", status: { equals: "Done" } } } };
+  await withFetch(schemaSequence(message, [withProps("Task", "Status", "Due")], seen), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, call), (e) => {
+      assert.equal(
+        e.message,
+        `Notion API 400 validation_error: ${message}${errorTag(400, "validation_error", null, true)} For this endpoint's parameters and body schema, call notion_find_endpoints with operation_id=query-data-source.`,
+      );
+      return true;
+    });
+  });
+  assert.deepEqual(seen.filter((s) => s.startsWith("GET")).length, 2);
+});
+
+test("unknown property: names holding '.' or ':' are kept whole; only known Notion prefixes are stripped", async () => {
+  assert.equal(unknownPropertyIn("QA.Statuss is not a property that exists."), "QA.Statuss");
+  assert.equal(unknownPropertyIn("Work: Statuss is not a property that exists."), "Work: Statuss");
+  assert.equal(unknownPropertyIn("Dew is not a property that exists."), "Dew");
+  assert.equal(unknownPropertyIn("body failed validation: Dew is not a property that exists."), "Dew");
+  assert.equal(unknownPropertyIn("Invalid property: Dew is not a property that exists."), "Dew");
+  assert.equal(unknownPropertyIn("Could not find property with name or id: Statuss"), "Statuss");
+  assert.equal(unknownPropertyIn("The provided filter_properties contains an invalid attribute: Tsk."), "Tsk.");
+  const call = { method: "POST", path: "/v1/pages", body: { parent: { data_source_id: DS }, properties: { "Work: Statuss": { status: { name: "x" } } } } };
+  await withFetch(schemaSequence("Work: Statuss is not a property that exists.", [withProps("Task", "Work: Status")], []), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, call), (e) => e.message.includes('Closest to "Work: Statuss": Work: Status.'));
+  });
+});
+
+test("closestName: no suggestion for a name over 100 characters; far-off lengths are skipped", () => {
+  assert.equal(closestName(["Status"], "S".repeat(101)), undefined);
+  const started = Date.now();
+  assert.equal(closestName(Array.from({ length: 200 }, (_, i) => `${"y".repeat(5000)}${i}`), "Status"), undefined);
+  assert.ok(Date.now() - started < 200, `took ${Date.now() - started} ms`);
+  assert.equal(closestName(["Status", "Due"], "Statsu"), "Status");
 });
 
 test("other 400s get no extra lookup", async () => {

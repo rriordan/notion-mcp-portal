@@ -7,6 +7,9 @@
 /** Most property names listed; the rest are counted. */
 export const MAX_LISTED = 40;
 
+/** An unknown name longer than this gets no "Closest" (nobody's property name is that long). */
+export const MAX_SUGGEST_LENGTH = 100;
+
 export interface PropertySet {
   /** Names in schema order. */
   names: string[];
@@ -61,9 +64,12 @@ function editDistance(a: string, b: string): number {
 
 /**
  * The name closest to `x`: a case-insensitive exact match first, then the smallest edit distance
- * (case-insensitive) up to max(2, len/3). Undefined when nothing is that near.
+ * (case-insensitive) up to max(2, len/3). Undefined when nothing is that near, and for a name over
+ * MAX_SUGGEST_LENGTH characters. A name whose length alone puts it past the limit is skipped, so the
+ * work stays bounded (at most 100 × 133 per candidate).
  */
 export function closestName(names: string[], x: string): string | undefined {
+  if (x.length > MAX_SUGGEST_LENGTH) return undefined;
   const lower = x.toLowerCase();
   const exact = names.find((n) => n.toLowerCase() === lower);
   if (exact !== undefined) return exact;
@@ -71,6 +77,7 @@ export function closestName(names: string[], x: string): string | undefined {
   let best: string | undefined;
   let bestDistance = Infinity;
   for (const n of names) {
+    if (Math.abs(n.length - x.length) > limit) continue;
     const d = editDistance(lower, n.toLowerCase());
     if (d <= limit && d < bestDistance) {
       best = n;
@@ -97,10 +104,17 @@ export function propertyHintText(names: string[], x: string): string {
   return ` Properties in this data source: ${listNames(names)}.${closestText(names, x)}`;
 }
 
+/**
+ * Prefixes Notion may put before "X is not a property that exists"; only these are stripped, so a
+ * name holding "." or ":" (`QA.Status`, `Work: Status`) is kept whole.
+ */
+const NOTION_PREFIXES = ["body failed validation:", "Invalid property:"];
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const UNKNOWN_PROPERTY = [
   /Could not find property with name or id:\s*(.+?)\s*$/i,
   /filter_properties contains an invalid attribute:\s*(.+?)\s*$/i,
-  /(?:^|[:.]\s+)([^:.]+?) is not a property that exists/i,
+  new RegExp(`^\\s*(?:(?:${NOTION_PREFIXES.map(escapeRe).join("|")})\\s*)?(.+?) is not a property that exists`, "i"),
 ];
 
 /** The property name a Notion error message says is unknown, or undefined. */
