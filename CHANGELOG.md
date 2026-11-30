@@ -12,6 +12,8 @@ Notion links in more places, dry-run previews, and a hint for JSON sent as a str
 
 Stringified body parts are unwrapped, a pasted Notion link works where an id goes, and `governance_bundle`'s fan-out and Preferences paging are bounded.
 
+Deployed 2026-11-30 as version `0bdc31ee-a1b0-4473-890c-fbd3e629cb18`; previous version (1.11.0) `3909056c-956f-4916-aedd-f18e6b0efa1c`.
+
 ### Added
 
 - **Notion links where an id goes**: `notion_request` accepts a pasted Notion link
