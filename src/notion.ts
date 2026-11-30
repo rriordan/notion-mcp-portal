@@ -7,7 +7,9 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import spec from "./notion-openapi.json" with { type: "json" };
 import { betaHeader, betaHint } from "./beta.ts";
+import { linkPathRefusal } from "./ids.ts";
 import { findOperation } from "./ops.ts";
+import { isKnown, propertyHintText, propertySet, trimMessageDot, unknownPropertyIn } from "./props.ts";
 import { bodyText, type DoFetch, errorTag, FetchFailure, fetchWithRetry, isUncertainStatus, retryAdvice } from "./retry.ts";
 import { isReplayable } from "./shape.ts";
 
@@ -216,20 +218,34 @@ export function unknownOutcome(e: unknown): "timeout" | "network" | "5xx" | unde
 // ---------------------------------------------------------------------------
 // Authenticated Notion request (runs on the host, never in a sandbox)
 // ---------------------------------------------------------------------------
-export async function notionRequest(env: Env, opts: NotionRequest): Promise<unknown> {
-  if (!opts.path.startsWith("/v1/")) {
-    throw new Error(`Path must start with /v1/ (got "${opts.path}")`);
+/**
+ * The URL a path is sent to, or the refusal the sender gives: it must start with /v1/ (a Notion link
+ * gets the reads to make instead) and stay on api.notion.com. Dry runs use it too.
+ */
+export function requestUrl(path: string): URL {
+  if (!path.startsWith("/v1/")) {
+    throw new Error(linkPathRefusal(path) ?? `Path must start with /v1/ (got "${path}")`);
   }
-  const url = new URL(opts.path, NOTION_ORIGIN);
+  const url = new URL(path, NOTION_ORIGIN);
   if (url.origin !== NOTION_ORIGIN) throw new Error("Requests may only go to api.notion.com");
-  // Validated before anything is sent: a malformed or unlisted flag never reaches Notion.
-  const beta = betaHeader(opts.betas);
-  for (const [k, v] of Object.entries(opts.query ?? {})) {
+  return url;
+}
+
+/** `query` merged into the path's own query string as it is sent: a scalar replaces, an array appends. */
+export function applyQuery(url: URL, query: NotionRequest["query"]): void {
+  for (const [k, v] of Object.entries(query ?? {})) {
     if (v === undefined) continue;
     // Arrays repeat the key, which is how Notion takes several filter_properties.
     if (Array.isArray(v)) for (const item of v) url.searchParams.append(k, String(item));
     else url.searchParams.set(k, String(v));
   }
+}
+
+export async function notionRequest(env: Env, opts: NotionRequest): Promise<unknown> {
+  const url = requestUrl(opts.path);
+  // Validated before anything is sent: a malformed or unlisted flag never reaches Notion.
+  const beta = betaHeader(opts.betas);
+  applyQuery(url, opts.query);
 
   // A beta can change a response's shape, so beta reads neither use nor fill the schema cache.
   let cacheKey = beta ? null : schemaCacheKey(opts.method, url);
@@ -404,12 +420,17 @@ async function send(
   if (!res.ok) {
     // Surface Notion's error (code + message) so the model can self-correct.
     const hint = res.status === 400 ? await databaseHint(env, err?.message) : "";
+    const propHint =
+      res.status === 400 && err?.code === "validation_error" && !opts.rawBody
+        ? await propertyHint(env, opts.method, url.pathname, opts.body, err?.message)
+        : "";
     // `status` lets notionRequest tell a 5xx schema write (outcome unknown) from a final error.
     throw Object.assign(
       new Error(
         `Notion API ${res.status} ${err?.code ?? ""}: ${err?.message ?? text}`.trim() +
           errorTag(res.status, err?.code, retryAdvice(res.headers.get("Retry-After"), text), idempotent) +
           hint +
+          propHint +
           (res.status === 400 ? betaHint(err?.message, opts.betas) : "") +
           (res.status === 400 && err?.code === "validation_error" && !opts.rawBody && opts.method !== "GET" ? jsonStringHint(opts.body, err?.message) : "") +
           (res.status === 400 && err?.code === "validation_error" ? schemaHint(opts.method, url.pathname) : ""),
@@ -476,6 +497,61 @@ export function jsonStringHint(body: unknown, message?: string): string {
   };
   if (body !== null && typeof body === "object") walk(body, "body", undefined);
   return found.map((h) => ` ${h}`).join("");
+}
+
+/** A data source's schema, through the schema cache (one GET per TTL) unless `noCache`. Throws as notionRequest does. */
+export function readDataSourceSchema(env: Env, id: string, noCache = false): Promise<unknown> {
+  return notionRequest(env, { method: "GET", path: `/v1/data_sources/${encodeURIComponent(id)}`, ...(noCache ? { noCache } : {}) });
+}
+
+/** A database's one data source (a cached read), or undefined if it has none or several. */
+export async function onlyDataSourceOf(env: Env, databaseId: string): Promise<string | undefined> {
+  const db = (await notionRequest(env, { method: "GET", path: `/v1/databases/${encodeURIComponent(databaseId)}` })) as {
+    data_sources?: { id?: unknown }[];
+  } | null;
+  const sources = Array.isArray(db?.data_sources) ? db.data_sources : [];
+  return sources.length === 1 && typeof sources[0]?.id === "string" ? sources[0].id : undefined;
+}
+
+/**
+ * The data source whose properties a call names, when the call says which: a data source query or
+ * update, a page create under a data source, or a database query (its data source, if only one).
+ */
+export async function dataSourceOfCall(env: Env, method: string, path: string, body: unknown): Promise<string | undefined> {
+  let m: RegExpExecArray | null;
+  if (method === "POST" && (m = /^\/v1\/data_sources\/([^/]+)\/query$/.exec(path))) return decodeURIComponent(m[1]);
+  if (method === "PATCH" && (m = /^\/v1\/data_sources\/([^/]+)$/.exec(path))) return decodeURIComponent(m[1]);
+  if (method === "POST" && path === "/v1/pages") {
+    const ds = (body as { parent?: { data_source_id?: unknown } } | null | undefined)?.parent?.data_source_id;
+    return typeof ds === "string" && ds ? ds : undefined;
+  }
+  if (method === "POST" && (m = /^\/v1\/databases\/([^/]+)\/query$/.exec(path))) return onlyDataSourceOf(env, decodeURIComponent(m[1]));
+  return undefined;
+}
+
+/**
+ * A 400 that names a property the data source doesn't have ("Could not find property with name or
+ * id: X" and the like) gets the data source's property names and the closest one. The schema comes
+ * through the schema cache; a cached schema that still has the rejected name is stale, so it is read
+ * once more live, and if that one has it too no hint is given (it would recommend the rejected name).
+ * If the schema can't be read, the error stays as it was.
+ */
+async function propertyHint(env: Env, method: string, path: string, body: unknown, message: string | undefined): Promise<string> {
+  const x = unknownPropertyIn(message);
+  if (!x) return "";
+  try {
+    const ds = await dataSourceOfCall(env, method, path, body);
+    if (!ds) return "";
+    let set = propertySet(await readDataSourceSchema(env, ds));
+    if (set && isKnown(set, trimMessageDot(set.names, x))) {
+      set = propertySet(await readDataSourceSchema(env, ds, true));
+      if (set && isKnown(set, trimMessageDot(set.names, x))) return "";
+    }
+    if (!set?.names.length) return "";
+    return propertyHintText(set.names, trimMessageDot(set.names, x));
+  } catch {
+    return "";
+  }
 }
 
 const DATABASE_NOT_PAGE =/Provided ID ([0-9a-f-]{32,36}) is a database, not a page/i;

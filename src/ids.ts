@@ -105,6 +105,24 @@ function linkId(value: string, block: boolean): string | undefined {
   return url ? idFromLink(link, url, block) : undefined;
 }
 
+/**
+ * When the whole path is a Notion link (raw or percent-encoded), the refusal that names the read to
+ * make instead; undefined for anything else, so other URLs keep the usual "must start with /v1/".
+ * Nothing is guessed or run: the caller decides between the page's Markdown and its properties.
+ */
+export function linkPathRefusal(path: string): string | undefined {
+  const link = decodedOnce(path.trim());
+  const url = notionUrl(link);
+  if (!url) return undefined;
+  const fragment = url.hash.slice(1);
+  if (fragment && ANY_ID.test(fragment)) {
+    const block = idFromLink(link, url, true);
+    return `That is a Notion link, not an API path. Read the block with GET /v1/blocks/${block}/children (or GET /v1/blocks/${block} for the block itself). Nothing was sent.`;
+  }
+  const id = idFromLink(link, url, false);
+  return `That is a Notion link, not an API path. Read the page with GET /v1/pages/${id}/markdown, or GET /v1/pages/${id} for its properties. Nothing was sent.`;
+}
+
 /** Converts raw links, then percent-encoded ones; `converted` gets the index of each segment that changed. */
 function normalisePath(path: string, converted: number[]): string {
   const block = path.startsWith("/v1/blocks/");

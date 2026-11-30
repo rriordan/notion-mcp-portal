@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.14.0
+
+Errors name the right property, and a Notion link pasted as the whole path is caught.
+
+### Added
+
+- A 400 that names a property the data source doesn't have (`Could not find property with name or id: X`, `filter_properties contains an invalid attribute: X`, `X is not a property that exists`) on a data source or database query, a data source update or a page create under a data source now lists the data source's properties (first 40) and the closest name (`Closest to "Statuss": Status.`). The schema comes from the 5-minute schema cache, read live once more if the cached one still has the rejected name; if it can't be read, or still has the name, the error is unchanged. `dry_run` warns about the same unknown names in filters (any depth of `and`/`or`), `sorts`, `filter_properties` (in `query` or the path's own query string) and a page create's `properties`, after the path passes the sender's checks.
+- A Notion link passed as the whole `path` is refused with the reads to make instead (`GET /v1/pages/<id>/markdown` or `GET /v1/pages/<id>`; `GET /v1/blocks/<id>/children` for a block link). Nothing is sent; `dry_run` gives the same reason.
+
 ## 1.13.0
 
 Notion links in more places, dry-run previews, and a hint for JSON sent as a string.

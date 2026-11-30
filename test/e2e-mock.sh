@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end checks (pagination, governance_bundle, betas, default formats, timeouts, tool metadata, create recovery, edit guard, dry run) against a mock Notion (no token, no network).
+# End-to-end checks (pagination, governance_bundle, betas, default formats, timeouts, tool metadata, create recovery, edit guard, dry run, error hints) against a mock Notion (no token, no network).
 # Starts the real Worker locally, walks a 250-row data source twice through MCP, stops the Worker.
 #   npm run test:e2e
 set -u
@@ -25,4 +25,5 @@ SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/beta-e2e.mjs &&
 SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/format-e2e.mjs &&
 SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/timeout-e2e.mjs &&
 SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/metadata-e2e.mjs &&
-SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/recover-e2e.mjs
+SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/recover-e2e.mjs &&
+SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" node test/hint-e2e.mjs
