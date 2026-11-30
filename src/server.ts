@@ -13,7 +13,7 @@ import { createMcpHandler } from "agents/mcp";
 import { z } from "zod";
 import { BETA_FLAGS } from "./beta";
 import { hoistFilterProperties, parseBody } from "./body";
-import { normaliseIds } from "./ids";
+import { type DataSourceSlot, normaliseIds, resolveDataSourceLinks } from "./ids";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
 import { OPS } from "./ops";
 import { fetchFitted, withPageSize } from "./paging";
@@ -139,7 +139,10 @@ function buildServer(env: Env): McpServer {
     timed("notion_request", async ({ method, path: given, query, body, format, offset, betas, expect_last_edited_time }) => {
       try {
         // Pasted Notion links become ids first: the path is classified and cached by what is sent.
-        const normalised = normaliseIds(hoistFilterProperties({ method, path: given, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }));
+        const slots: DataSourceSlot[] = [];
+        const linked = normaliseIds(hoistFilterProperties({ method, path: given, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }), slots);
+        // A database link where a data source id goes becomes its data source, before anything keys on the path.
+        const normalised = await resolveDataSourceLinks(env, linked, slots);
         const { path } = normalised;
         const replayable = isReplayable(method, path);
         const fmt = effectiveFormat(method, path, format);
