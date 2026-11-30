@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.13.0
+
+Notion links in more places, dry-run previews, and a hint for JSON sent as a string.
+
+### Added
+
+- `dry_run` on `notion_request`: preview a call without sending it, with the endpoint, spec checks, the target and warnings.
+
 ## 1.12.0
 
 Stringified body parts are unwrapped, a pasted Notion link works where an id goes, and `governance_bundle`'s fan-out and Preferences paging are bounded.

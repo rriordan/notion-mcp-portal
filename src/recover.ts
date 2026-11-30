@@ -274,6 +274,25 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\
  */
 export async function checkEditGuard(env: Env, req: { method: string; path: string }, expected?: string): Promise<void> {
   if (expected === undefined) return;
+  const id = guardedPageId(req, expected);
+  const page = (await notionRequest(env, { method: "GET", path: `/v1/pages/${id}` })) as { last_edited_time?: unknown } | null;
+  const current = page?.last_edited_time;
+  if (guardMatches(current, expected)) return;
+  throw new Error(
+    `Edit guard: the page's last_edited_time is ${typeof current === "string" ? current : "missing"}, not ${expected}. Nothing was sent; read the page again before editing. [class=conflict; not sent]`,
+  );
+}
+
+/** Whether a page's last_edited_time is in the same minute as `expected` (the guard's test). */
+export function guardMatches(current: unknown, expected: string): boolean {
+  return typeof current === "string" && floorMinute(Date.parse(current)) === floorMinute(Date.parse(expected));
+}
+
+/**
+ * The id of the page `expected` guards, or throws (before anything is read) when the request
+ * isn't a guardable page PATCH or `expected` isn't an ISO time with a zone.
+ */
+export function guardedPageId(req: { method: string; path: string }, expected: string): string {
   const id = req.method === "PATCH" ? GUARDED_PATH.exec(pathOf(req.path))?.[1] : undefined;
   if (!id) {
     throw new Error(
@@ -286,12 +305,7 @@ export async function checkEditGuard(env: Env, req: { method: string; path: stri
       `expect_last_edited_time must be an ISO 8601 time with a zone, such as "2026-01-31T12:00:00.000Z" (got "${expected}"). Nothing was sent. [class=invalid_request; not retryable]`,
     );
   }
-  const page = (await notionRequest(env, { method: "GET", path: `/v1/pages/${id}` })) as { last_edited_time?: unknown } | null;
-  const current = page?.last_edited_time;
-  if (typeof current === "string" && floorMinute(Date.parse(current)) === floorMinute(want)) return;
-  throw new Error(
-    `Edit guard: the page's last_edited_time is ${typeof current === "string" ? current : "missing"}, not ${expected}. Nothing was sent; read the page again before editing. [class=conflict; not sent]`,
-  );
+  return id;
 }
 
 /**
