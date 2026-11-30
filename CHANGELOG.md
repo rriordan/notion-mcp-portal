@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.14.0
+
+Inline code survives compact and values output.
+
+### Changed
+
+- In compact and values output, a rich-text span marked code reads as `` `text` `` (a linked one as [`text`](url) in compact), with a longer fence when the text holds a backtick. Other annotations are still dropped; raw output is unchanged.
+
 ## 1.13.0
 
 Notion links in more places, dry-run previews, and a hint for JSON sent as a string.

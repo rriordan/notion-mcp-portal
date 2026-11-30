@@ -63,6 +63,40 @@ test("an empty rich-text array becomes an empty string", () => {
   assert.deepEqual(compactNotion({ type: "rich_text", rich_text: [] }), { type: "rich_text", rich_text: "" });
 });
 
+const code = (content, href = null) => {
+  const span = richText(content, href);
+  span.annotations = { ...span.annotations, code: true, bold: true };
+  return span;
+};
+const rt = (...spans) => compactNotion({ type: "rich_text", rich_text: spans }).rich_text;
+
+test("a code span keeps its backticks; other annotations are dropped", () => {
+  assert.equal(rt(code("npm test")), "`npm test`");
+});
+
+test("a linked code span becomes [`text`](url)", () => {
+  assert.equal(rt(code("x.ts", "https://x.y")), "[`x.ts`](https://x.y)");
+});
+
+test("plain text is unchanged", () => {
+  assert.equal(rt(richText("just words")), "just words");
+});
+
+test("mixed plain and code spans keep their order, and adjacent code spans stay separate", () => {
+  assert.equal(rt(richText("Run "), code("a"), code("b"), richText(" now")), "Run `a``b` now");
+});
+
+test("a code span containing a backtick gets a longer fence with spaces", () => {
+  assert.equal(rt(code("a`b")), "`` a`b ``");
+  assert.equal(rt(code("x``y")), "``` x``y ```");
+});
+
+test("equations and mentions keep their plain text even when marked code", () => {
+  const eq = { type: "equation", equation: { expression: "E=mc^2" }, annotations: { code: true }, plain_text: "E=mc^2", href: null };
+  const mention = { type: "mention", mention: { type: "user" }, annotations: { code: true }, plain_text: "@Ann", href: null };
+  assert.equal(rt(eq, mention), "E=mc^2@Ann");
+});
+
 test("lists and scalars pass through", () => {
   assert.deepEqual(compactNotion({ object: "list", results: [page], has_more: false }).results[0].created_by, "u1");
   assert.equal(compactNotion("text"), "text");
