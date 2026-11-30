@@ -4,7 +4,7 @@
 //   adapter answers it before the SDK sees it, so the SDK 2.4.0 `Allow: POST` header doesn't reach us.
 // - a failing Notion call comes back as a tool result with isError and Notion's message, not as a
 //   JSON-RPC error or a bare 500 (agents 0.34 hides error details in failed responses of its Agent class)
-// - an unknown tool is a JSON-RPC error, and the server keeps answering afterwards
+// - an unknown tool is refused (JSON-RPC error or isError result naming it), and the server keeps answering afterwards
 //   SMOKE_MCP_URL=http://127.0.0.1:8788/mcp node test/transport-e2e.mjs
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -17,16 +17,33 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  — " + detail : ""}`);
 };
 
-const get = await fetch(URL_, { method: "GET", headers: { accept: "text/event-stream" } });
-const getBody = await get.text();
+// Check the status before reading the body: if a transport upgrade ever accepts GET and opens an SSE
+// stream, reading it would wait forever. Everything here runs under a deadline.
+const ac = new AbortController();
+const deadline = setTimeout(() => ac.abort(), 10_000);
+let get;
+let getBody = "";
 let getJson;
+let getErr;
 try {
-  getJson = JSON.parse(getBody);
-} catch {}
+  get = await fetch(URL_, { method: "GET", headers: { accept: "text/event-stream" }, signal: ac.signal });
+  if (get.status === 405) {
+    getBody = await get.text();
+    try {
+      getJson = JSON.parse(getBody);
+    } catch {}
+  } else {
+    await get.body?.cancel();
+  }
+} catch (e) {
+  getErr = e;
+} finally {
+  clearTimeout(deadline);
+}
 check(
   "GET on the MCP route is a 405 JSON-RPC Method not allowed",
-  get.status === 405 && getJson?.jsonrpc === "2.0" && /method not allowed/i.test(getJson?.error?.message ?? ""),
-  `status ${get.status}, allow "${get.headers.get("allow") ?? ""}", body ${getBody.slice(0, 120)}`,
+  !getErr && get.status === 405 && getJson?.jsonrpc === "2.0" && /method not allowed/i.test(getJson?.error?.message ?? ""),
+  getErr ? `fetch failed: ${String(getErr?.message ?? getErr).slice(0, 120)}` : `status ${get.status}, allow "${get.headers.get("allow") ?? ""}", body ${getBody.slice(0, 120)}`,
 );
 
 const mcp = new Client({ name: "notion-mcp-transport-e2e", version: "1.0.0" });
@@ -52,13 +69,23 @@ check(
 check("the error text carries no stack trace", !/\n\s+at\s|\.ts:\d+:\d+/.test(text), text.slice(0, 200));
 
 let unknownErr;
+let unknownRes;
 try {
-  await mcp.callTool({ name: "no_such_tool", arguments: {} });
+  unknownRes = await mcp.callTool({ name: "no_such_tool", arguments: {} }, undefined, { timeout: 10_000 });
 } catch (e) {
   unknownErr = e;
 }
-// Either a JSON-RPC error (thrown) or an isError result is fine; it must not hang or kill the server.
-check("an unknown tool is refused", true, unknownErr ? String(unknownErr.message ?? unknownErr).slice(0, 120) : "isError result");
+// Refused means a JSON-RPC error naming the tool, or an isError result naming it. A success, a timeout
+// (-32001) or any other transport failure fails the check.
+const unknownText = unknownRes ? (unknownRes.content ?? []).map((c) => c.text ?? "").join("") : "";
+const unknownMsg = String(unknownErr?.message ?? "");
+check(
+  "an unknown tool is refused",
+  unknownErr
+    ? unknownErr.code !== -32001 && !/timed? ?out/i.test(unknownMsg) && /no_such_tool/.test(unknownMsg)
+    : unknownRes?.isError === true && /no_such_tool/.test(unknownText),
+  unknownErr ? `threw ${unknownErr.code ?? ""}: ${unknownMsg.slice(0, 120)}` : `result isError=${unknownRes?.isError}: ${unknownText.slice(0, 120)}`,
+);
 
 const again = await mcp.listTools();
 check("the server still answers after the errors", again.tools.length === tools.tools.length);
