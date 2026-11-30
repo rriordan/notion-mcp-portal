@@ -70,6 +70,27 @@ check("and sends no PATCH", (await count(`PATCH ${GUARDED}`)) === patches0);
 const fresh = await patch(current);
 check("the current time sends it", !fresh.isError && (await count(`PATCH ${GUARDED}`)) === patches0 + 1, fresh.text.slice(0, 160));
 
+// dry_run: a create is previewed, never sent.
+const creates0 = await count("POST /v1/pages");
+const dry = await call({
+  method: "POST",
+  path: "/v1/pages",
+  body: { parent: { data_source_id: "mock-create-ds" }, properties: { "Task name": { title: [{ text: { content: `dry ${run}` } }] } } },
+  dry_run: true,
+});
+let preview = {};
+try {
+  preview = JSON.parse(dry.text);
+} catch {
+  /* reported below */
+}
+check(
+  "a dry-run create returns the preview",
+  !dry.isError && preview.dry_run === true && preview.sent === false && preview.operation_id === "post-page" && preview.checks?.spec === "clean",
+  dry.text.slice(0, 200),
+);
+check("and leaves the mock with no POST", (await count("POST /v1/pages")) === creates0);
+
 await mcp.close();
 console.log(failed ? `\n${failed} check(s) FAILED` : "\nall checks passed");
 process.exit(failed ? 1 : 0);
