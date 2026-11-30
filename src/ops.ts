@@ -30,6 +30,15 @@ export const OPS: Op[] = Object.entries((spec as unknown as Spec).paths).flatMap
 const ROUTES = OPS.map((op) => ({ op, re: new RegExp("^" + op.path.replace(/\{[^}]+\}/g, "[^/]+") + "$") }));
 
 /**
+ * The spec path templates (/v1/data_sources/{data_source_id}/query) a concrete path fits, for
+ * this method, or for any method when none is given.
+ */
+export function matchTemplates(method: string | undefined, path: string): string[] {
+  const p = path.split("?")[0];
+  return ROUTES.filter((r) => (!method || r.op.method === method.toUpperCase()) && r.re.test(p)).map((r) => r.op.path);
+}
+
+/**
  * The operationId whose template matches a concrete path (/v1/pages/0b1f-… is /v1/pages/{page_id}),
  * ignoring any query string. A template without a {parameter} that matches exactly wins
  * (/v1/users/me is its own operation, though it also fits /v1/users/{user_id}); otherwise

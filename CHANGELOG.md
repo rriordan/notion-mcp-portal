@@ -1,8 +1,18 @@
 # Changelog
 
+## 1.13.0
+
+Notion links in more places, dry-run previews, and a hint for JSON sent as a string.
+
+### Added
+
+- Notion links also work in the query argument, in relation values and filters, in page and database mentions, and percent-encoded. A database link where a data source id goes resolves to the database's data source.
+
 ## 1.12.0
 
 Stringified body parts are unwrapped, a pasted Notion link works where an id goes, and `governance_bundle`'s fan-out and Preferences paging are bounded.
+
+Deployed 2026-11-30 as version `0bdc31ee-a1b0-4473-890c-fbd3e629cb18`; previous version (1.11.0) `3909056c-956f-4916-aedd-f18e6b0efa1c`.
 
 ### Added
 

@@ -3,7 +3,8 @@
 // them into dashed ids before the request is classified, cached or sent.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normaliseIds } from "../src/ids.ts";
+import { normaliseIds, resolveDataSourceLinks } from "../src/ids.ts";
+import { schemaCache } from "../src/notion.ts";
 import { effectiveFormat, isReplayable } from "../src/shape.ts";
 
 const HEX = "3fa1a413a9ab811492ccd378f1be8d27";
@@ -207,4 +208,227 @@ test("metadata values are left as the caller sent them", () => {
   const link = `https://www.notion.so/Page-${HEX}`;
   const req = { method: "POST", path: "/v1/sessions", body: { metadata: { page_id: link, block_id: "https://www.notion.so/no-id" } } };
   assert.equal(normaliseIds(req), req);
+});
+
+// --- the query argument ------------------------------------------------------------------------
+
+test("query: a comments block_id link takes its #fragment", () => {
+  const req = { method: "GET", path: "/v1/comments", query: { block_id: `https://www.notion.so/Page-${HEX}#${HEX2}`, page_size: 10 } };
+  assert.deepEqual(normaliseIds(req).query, { block_id: ID2, page_size: 10 });
+});
+
+test("query: a views data_source_id link becomes the id and is recorded as a data source slot", () => {
+  const slots = [];
+  const req = { method: "GET", path: "/v1/views", query: { data_source_id: `https://www.notion.so/ws/${HEX}?v=${VIEW}` } };
+  assert.deepEqual(normaliseIds(req, slots).query, { data_source_id: ID });
+  assert.deepEqual(slots, [{ in: "query", key: "data_source_id", id: ID }]);
+  // Arrays map item by item.
+  assert.deepEqual(normaliseIds({ path: "/v1/views", query: { database_id: [ID2, `https://app.notion.com/p/${HEX}`] } }).query, {
+    database_id: [ID2, ID],
+  });
+});
+
+test("query: a non-Notion URL, or a link under another key, is untouched", () => {
+  const req = { method: "GET", path: "/v1/comments", query: { block_id: `https://example.com/${HEX}`, start_cursor: `https://www.notion.so/${HEX}` } };
+  assert.equal(normaliseIds(req), req);
+});
+
+// --- relation and mention ids -----------------------------------------------------------------
+
+test("a relation property value converts; a property id in relation is untouched", () => {
+  const body = { properties: { Project: { relation: [{ id: `https://app.notion.com/p/Proj-${HEX}` }, { id: ID2 }] } } };
+  assert.deepEqual(normaliseIds({ method: "PATCH", path: `/v1/pages/${ID}`, body }).body, {
+    properties: { Project: { relation: [{ id: ID }, { id: ID2 }] } },
+  });
+  const plain = { method: "PATCH", path: `/v1/pages/${ID}`, body: { properties: { Project: { relation: [{ id: "%3EzN" }] } } } };
+  assert.equal(normaliseIds(plain), plain);
+});
+
+test("an id key outside the named places is untouched, even holding a Notion link", () => {
+  const link = `https://www.notion.so/Page-${HEX}`;
+  const req = { method: "POST", path: "/v1/pages", body: { id: link, properties: { X: { id: link } }, mention: { user: { id: link } } } };
+  assert.equal(normaliseIds(req), req);
+});
+
+test("a relation filter's contains converts inside nested and/or", () => {
+  const link = `https://www.notion.so/ws/Proj-${HEX}`;
+  const body = {
+    filter: { or: [{ and: [{ property: "Project", relation: { contains: link } }] }, { property: "P", relation: { does_not_contain: link } }] },
+  };
+  assert.deepEqual(normaliseIds({ method: "POST", path: `/v1/data_sources/${ID2}/query`, body }).body, {
+    filter: { or: [{ and: [{ property: "Project", relation: { contains: ID } }] }, { property: "P", relation: { does_not_contain: ID } }] },
+  });
+});
+
+test("page and database mentions convert; a user mention is untouched", () => {
+  const link = `https://www.notion.so/Page-${HEX}`;
+  const user = { type: "mention", mention: { type: "user", user: { id: "u1" } } };
+  const body = {
+    children: [
+      {
+        paragraph: {
+          rich_text: [
+            { type: "mention", mention: { type: "page", page: { id: link } } },
+            { type: "mention", mention: { type: "database", database: { id: `https://www.notion.so/${HEX2}?v=${VIEW}` } } },
+            user,
+          ],
+        },
+      },
+    ],
+  };
+  const out = normaliseIds({ method: "PATCH", path: `/v1/blocks/${ID}/children`, body }).body;
+  const rich = out.children[0].paragraph.rich_text;
+  assert.equal(rich[0].mention.page.id, ID);
+  assert.equal(rich[1].mention.database.id, ID2);
+  assert.equal(rich[2], user);
+});
+
+// --- percent-encoded links --------------------------------------------------------------------
+
+const enc = encodeURIComponent;
+
+test("percent-encoded: a path link becomes its id, the path after it kept", () => {
+  assert.equal(pathOf(`/v1/pages/${enc(`https://www.notion.so/Title-${HEX}`)}`), `/v1/pages/${ID}`);
+  assert.equal(pathOf(`/v1/blocks/${enc(`https://app.notion.com/p/${HEX}`)}/children?page_size=5`), `/v1/blocks/${ID}/children?page_size=5`);
+  // Any case in the encoded scheme.
+  assert.equal(pathOf(`/v1/pages/HTTPS%3a%2f%2fwww.notion.so%2f${HEX}`), `/v1/pages/${ID}`);
+});
+
+test("percent-encoded: a ?p= peek link and a block #fragment", () => {
+  assert.equal(pathOf(`/v1/pages/${enc(`https://www.notion.so/ws/Db-${HEX}?v=${VIEW}&p=${HEX2}`)}`), `/v1/pages/${ID2}`);
+  assert.equal(pathOf(`/v1/blocks/${enc(`https://www.notion.so/Page-${HEX}#${HEX2}`)}/children`), `/v1/blocks/${ID2}/children`);
+  const body = { parent: { page_id: enc(`https://www.notion.so/Page-${HEX}`) } };
+  assert.deepEqual(normaliseIds({ method: "POST", path: "/v1/pages", body }).body, { parent: { page_id: ID } });
+  const query = { block_id: enc(`https://www.notion.so/Page-${HEX}#${HEX2}`) };
+  assert.deepEqual(normaliseIds({ method: "GET", path: "/v1/comments", query }).query, { block_id: ID2 });
+});
+
+test("percent-encoded: a malformed encoding, or a double-encoded link, is left alone", () => {
+  for (const path of [`/v1/pages/https%3A%2F%2Fwww.notion.so%2FPage-${HEX}%E0%A4`, `/v1/pages/${enc(enc(`https://www.notion.so/Page-${HEX}`))}`]) {
+    const req = { method: "GET", path, body: { page_id: path.slice(10) }, query: { page_id: path.slice(10) } };
+    assert.equal(normaliseIds(req), req, path);
+  }
+});
+
+// --- a database link where a data source id goes ----------------------------------------------
+
+const env = { NOTION_TOKEN: "t", NOTION_TIMEOUT_MS: "50" };
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+
+/** Runs `fn` with fetch answering GET /v1/databases/<ID> by `db`; returns the requests made. */
+async function withNotion(db, fn) {
+  const real = globalThis.fetch;
+  const log = console.log;
+  const calls = [];
+  schemaCache.clear();
+  globalThis.fetch = async (url, init) => {
+    calls.push(`${init.method} ${new URL(url).pathname}`);
+    return typeof db === "number" ? json({ object: "error", code: "object_not_found", message: "nope" }, db) : json(db);
+  };
+  console.log = () => {};
+  try {
+    await fn();
+  } finally {
+    globalThis.fetch = real;
+    console.log = log;
+  }
+  return calls;
+}
+
+const resolve = async (req) => {
+  const slots = [];
+  const linked = normaliseIds(req, slots);
+  return resolveDataSourceLinks(env, linked, slots);
+};
+const dbLink = `https://www.notion.so/ws/${HEX}?v=${VIEW}`;
+const DS = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+const DS2 = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
+
+test("data source: a database with one data source puts that id in the path, body and query slots", async () => {
+  let out;
+  const calls = await withNotion({ object: "database", id: ID, data_sources: [{ id: DS, name: "Tasks" }] }, async () => {
+    out = await resolve({
+      method: "POST",
+      path: `/v1/data_sources/https://www.notion.so/ws/Db-${HEX}/query`,
+      body: { parent: { data_source_id: dbLink }, filter: { property: "X", relation: { contains: dbLink } } },
+      query: { data_source_id: [dbLink] },
+    });
+  });
+  assert.equal(out.path, `/v1/data_sources/${DS}/query`);
+  assert.deepEqual(out.body, { parent: { data_source_id: DS }, filter: { property: "X", relation: { contains: ID } } });
+  assert.deepEqual(out.query, { data_source_id: [DS] });
+  assert.deepEqual(calls, [`GET /v1/databases/${ID}`]); // one lookup per id
+});
+
+test("data source: two data sources is an error naming both", async () => {
+  await withNotion({ object: "database", id: ID, data_sources: [{ id: DS, name: "Tasks" }, { id: DS2, name: "Archive" }] }, async () => {
+    await assert.rejects(
+      resolve({ method: "GET", path: `/v1/data_sources/${dbLink}` }),
+      (e) => e.message.includes(`"Tasks" (${DS})`) && e.message.includes(`"Archive" (${DS2})`) && /Pass the data source id/.test(e.message),
+    );
+  });
+});
+
+test("data source: a 404 keeps the id as given", async () => {
+  let out;
+  await withNotion(404, async () => {
+    out = await resolve({ method: "POST", path: `/v1/data_sources/https://app.notion.com/p/${HEX}/query` });
+  });
+  assert.equal(out.path, `/v1/data_sources/${ID}/query`);
+});
+
+test("data source: a bare id in the slot makes no GET", async () => {
+  let out;
+  const req = { method: "POST", path: `/v1/data_sources/${ID}/query`, body: { parent: { data_source_id: ID } } };
+  const calls = await withNotion({ object: "database", data_sources: [{ id: DS }] }, async () => {
+    out = await resolve(req);
+  });
+  assert.equal(out, req);
+  assert.deepEqual(calls, []);
+});
+
+test("data source: a link in a page or database slot is not looked up", async () => {
+  const calls = await withNotion({ object: "database", data_sources: [{ id: DS }] }, async () => {
+    await resolve({ method: "GET", path: `/v1/databases/${dbLink}`, body: { parent: { database_id: dbLink } } });
+  });
+  assert.deepEqual(calls, []);
+});
+
+// --- review fixes -------------------------------------------------------------------------------
+
+test("percent-encoded: an API parameter in the link's query is refused, as for a raw link", () => {
+  assert.throws(() => pathOf(`/v1/pages/${enc(`https://www.notion.so/Page-${HEX}?filter_properties=title`)}`), /API parameter/);
+  assert.equal(pathOf(`/v1/pages/${enc(`https://www.notion.so/Page-${HEX}?pvs=4`)}`), `/v1/pages/${ID}`);
+});
+
+test("a view's relation quick filter converts", () => {
+  const link = `https://www.notion.so/ws/Proj-${HEX}`;
+  const body = { quick_filters: { Project: { relation: { contains: link } }, Other: { relation: { does_not_contain: link } } } };
+  assert.deepEqual(normaliseIds({ method: "POST", path: "/v1/views", body }).body, {
+    quick_filters: { Project: { relation: { contains: ID } }, Other: { relation: { does_not_contain: ID } } },
+  });
+});
+
+test("a relation property named metadata still converts; only the body's own metadata is left alone", () => {
+  const link = `https://www.notion.so/Page-${HEX}`;
+  const req = { method: "PATCH", path: `/v1/pages/${ID2}`, body: { properties: { metadata: { relation: [{ id: link }] } } } };
+  assert.deepEqual(normaliseIds(req).body, { properties: { metadata: { relation: [{ id: ID }] } } });
+});
+
+test("data source: a 403 on the database read keeps the id as given (insert-only integrations)", async () => {
+  let out;
+  await withNotion(403, async () => {
+    out = await resolve({ method: "POST", path: "/v1/pages", body: { parent: { data_source_id: `https://www.notion.so/ws/${HEX}` } } });
+  });
+  assert.equal(out.body.parent.data_source_id, ID);
+});
+
+test("data source: more distinct database links than the lookup budget are refused before any read", async () => {
+  const links = Array.from({ length: 11 }, (_, i) => `https://www.notion.so/ws/${HEX.slice(0, 30)}${(16 + i).toString(16)}`);
+  let error;
+  const calls = await withNotion({ object: "database", data_sources: [{ id: DS }] }, async () => {
+    error = await resolve({ method: "GET", path: "/v1/views", query: { data_source_id: links } }).catch((e) => e);
+  });
+  assert.match(error.message, /11 Notion links .* at most 10/);
+  assert.deepEqual(calls, []);
 });

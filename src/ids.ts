@@ -1,8 +1,11 @@
 /**
  * Agents often paste a Notion link where an id goes, and Notion answers 400 or 404. This turns
- * such a link into the dashed id, both in the path and in the body's id keys. It runs before the
- * request is classified, cached or sent, since a link's slashes would hide e.g. a /query path.
+ * such a link into the dashed id: in the path, the query argument, the body's id keys, relation
+ * values and filters, and mentions. It runs before the request is classified, cached or sent,
+ * since a link's slashes would hide e.g. a /query path.
  */
+import { type Env, notionRequest } from "./notion.ts";
+import { matchTemplates } from "./ops.ts";
 
 const ID_KEYS = new Set(["page_id", "database_id", "data_source_id", "block_id"]);
 const NOTION_HOST = /^((www\.)?notion\.so|app\.notion\.com|([^.]+\.)*notion\.site)$/;
@@ -46,6 +49,9 @@ function idFromLink(link: string, url: URL, block: boolean): string {
   return id.replace(/-/g, "").toLowerCase().replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
 }
 
+/** An API parameter in a link's own query: it would be dropped with the link's query, so it is refused. */
+const API_PARAM = /[?&](filter_properties|page_size|start_cursor)=/;
+
 /** How many characters of `text`, which starts with a URL, belong to the link itself. */
 function linkLength(text: string): number {
   let end = /^https?:\/\/[^/?#]*/i.exec(text)![0].length;
@@ -73,51 +79,249 @@ function linkLength(text: string): number {
   if (tail[0].includes("#") && text[len] === "?") throw ambiguous("this Notion link's #fragment runs into a ?query");
   // An API parameter in the link's query (pasting a link over an id in /v1/pages/<id>?filter_properties=…)
   // would be dropped with the link's own query.
-  if (tail[1] && /[?&](filter_properties|page_size|start_cursor)=/.test(tail[1])) {
+  if (tail[1] && API_PARAM.test(tail[1])) {
     throw ambiguous("this Notion link's query holds an API parameter");
   }
   return len;
 }
 
-function normalisePath(path: string): string {
+/** A link pasted percent-encoded, as some clients do with a URL inside a URL path. */
+const ENCODED_SCHEME = /^https?%3A%2F%2F/i;
+
+/** An encoded link decoded once (never twice); a malformed encoding is left as it is. */
+function decodedOnce(value: string): string {
+  if (!ENCODED_SCHEME.test(value)) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** The dashed id a value names when it is a Notion link, raw or percent-encoded; else undefined. */
+function linkId(value: string, block: boolean): string | undefined {
+  const link = decodedOnce(value.trim());
+  const url = notionUrl(link);
+  return url ? idFromLink(link, url, block) : undefined;
+}
+
+/** Converts raw links, then percent-encoded ones; `converted` gets the index of each segment that changed. */
+function normalisePath(path: string, converted: number[]): string {
   const block = path.startsWith("/v1/blocks/");
   let out = path;
   for (;;) {
     // Only links in the path itself: one after the request's own "?" is a query value.
     const found = /^[^?#]*?\/(?=https?:\/\/)/i.exec(out);
-    if (!found) return out;
+    if (!found) break;
     const start = found[0].length;
     // Notion's rules for where a link ends apply only to Notion links; others pass through.
-    if (!notionUrl(/^https?:\/\/[^/?#]*/i.exec(out.slice(start))![0])) return out;
+    if (!notionUrl(/^https?:\/\/[^/?#]*/i.exec(out.slice(start))![0])) break;
     const link = out.slice(start, start + linkLength(out.slice(start)));
     const url = notionUrl(link);
-    if (!url) return out;
+    if (!url) break;
+    converted.push(out.slice(0, start).split("/").length - 1);
     out = out.slice(0, start) + idFromLink(link, url, block) + out.slice(start + link.length);
   }
+  return normaliseEncodedPath(out, block, converted);
 }
 
-/** Replaces links under id keys at any depth. Returns the same value when nothing changed. */
-function normaliseBody(value: unknown, key = ""): unknown {
+/** An encoded link has no real "/" or "?", so it is one whole segment: no guessing where it ends. */
+function normaliseEncodedPath(path: string, block: boolean, converted: number[]): string {
+  const end = path.search(/[?#]/);
+  const segments = (end < 0 ? path : path.slice(0, end)).split("/");
+  let changed = false;
+  for (let i = 0; i < segments.length; i++) {
+    // A raw link left in the path isn't a Notion one; what follows it is part of that link.
+    if (/^https?:$/i.test(segments[i])) break;
+    if (!ENCODED_SCHEME.test(segments[i])) continue;
+    // Same rule as a raw link: an API parameter in the link's own query would be dropped silently.
+    const url = notionUrl(decodedOnce(segments[i]));
+    if (url && API_PARAM.test(url.search)) {
+      throw new Error(`"${decodedOnce(segments[i])}": this Notion link's query holds an API parameter; pass the bare id, and API parameters in the query argument`);
+    }
+    const id = linkId(segments[i], block);
+    if (id === undefined) continue;
+    segments[i] = id;
+    converted.push(i);
+    changed = true;
+  }
+  return changed ? segments.join("/") + (end < 0 ? "" : path.slice(end)) : path;
+}
+
+type Key = string | number;
+
+/**
+ * Where a converted value came from a link and sits where a data source id goes. A database
+ * link there is resolved to the database's data source by resolveDataSourceLinks.
+ */
+export type DataSourceSlot =
+  | { in: "path"; index: number; id: string }
+  | { in: "body"; at: Key[]; id: string }
+  | { in: "query"; key: string; index?: number; id: string };
+
+/**
+ * Whether a body string at this key path holds an id, and whether the block rule (the #fragment
+ * wins) applies. Besides the id keys, `extra` allows the relation and mention ids, and only those:
+ * a bare `id` key anywhere else is never touched.
+ */
+function idSlot(at: Key[], extra: boolean): { block: boolean } | undefined {
+  const [k1, k2, k3] = [at.at(-1), at.at(-2), at.at(-3)];
+  if (typeof k1 === "string" && ID_KEYS.has(k1)) return { block: k1 === "block_id" };
+  if (!extra) return undefined;
+  // A relation property value: relation: [{ id }].
+  if (k1 === "id" && typeof k2 === "number" && k3 === "relation") return { block: false };
+  // A relation filter: { property, relation: { contains } }, nested in and/or at any depth, or a
+  // view's quick filter: quick_filters: { Project: { relation: { contains } } }.
+  if ((k1 === "contains" || k1 === "does_not_contain") && k2 === "relation" && (at.includes("filter") || at.includes("quick_filters"))) {
+    return { block: false };
+  }
+  // A mention in rich text: mention: { page: { id } }.
+  if (k1 === "id" && (k2 === "page" || k2 === "database" || k2 === "data_source") && k3 === "mention") return { block: false };
+  return undefined;
+}
+
+/** Replaces links in id places at any depth. Returns the same value when nothing changed. */
+function normaliseBody(value: unknown, at: Key[], extra: boolean, slots: DataSourceSlot[]): unknown {
   if (typeof value === "string") {
-    if (!ID_KEYS.has(key)) return value;
-    const link = value.trim();
-    const url = notionUrl(link);
-    return url ? idFromLink(link, url, key === "block_id") : value;
+    const slot = idSlot(at, extra);
+    if (!slot) return value;
+    const id = linkId(value, slot.block);
+    if (id === undefined) return value;
+    if (at.at(-1) === "data_source_id") slots.push({ in: "body", at, id });
+    return id;
   }
   if (!value || typeof value !== "object") return value;
+  const array = Array.isArray(value);
   let changed = false;
   const entries = Object.entries(value).map(([k, v]) => {
-    // metadata is a free-form map (POST /v1/sessions): its values are the caller's, not ids.
-    const next = k === "metadata" ? v : normaliseBody(v, k);
+    // The body's own metadata is a free-form map (POST /v1/sessions): its values are the caller's,
+    // not ids. Deeper down, "metadata" may be a property's name (properties.metadata.relation).
+    const next = k === "metadata" && at.length === 0 ? v : normaliseBody(v, [...at, array ? Number(k) : k], extra, slots);
     if (next !== v) changed = true;
     return [k, next] as const;
   });
   if (!changed) return value;
-  return Array.isArray(value) ? entries.map(([, v]) => v) : Object.fromEntries(entries);
+  return array ? entries.map(([, v]) => v) : Object.fromEntries(entries);
 }
 
-export function normaliseIds<R extends { path: string; body?: unknown }>(req: R): R {
-  const path = normalisePath(req.path);
-  const body = normaliseBody(req.body);
-  return path === req.path && body === req.body ? req : { ...req, path, body };
+type Query = Record<string, unknown>;
+
+/** Values under the id keys of the query argument; an array is mapped item by item. */
+function normaliseQuery(query: Query | undefined, slots: DataSourceSlot[]): Query | undefined {
+  if (!query) return query;
+  let changed = false;
+  const out: Query = { ...query };
+  for (const [key, v] of Object.entries(query)) {
+    if (!ID_KEYS.has(key)) continue;
+    const one = (x: unknown, index?: number) => {
+      if (typeof x !== "string") return x;
+      const id = linkId(x, key === "block_id");
+      if (id === undefined) return x;
+      changed = true;
+      if (key === "data_source_id") slots.push({ in: "query", key, ...(index === undefined ? {} : { index }), id });
+      return id;
+    };
+    out[key] = Array.isArray(v) ? v.map((x, i) => one(x, i)) : one(v);
+  }
+  return changed ? out : query;
+}
+
+type IdRequest = { method?: string; path: string; body?: unknown; query?: Query };
+
+/**
+ * Turns Notion links into ids in the path, the query argument and the body's id places. When
+ * `slots` is given, it receives each converted value that sits where a data source id goes.
+ */
+export function normaliseIds<R extends IdRequest>(req: R, slots: DataSourceSlot[] = []): R {
+  const converted: number[] = [];
+  const path = normalisePath(req.path, converted);
+  if (converted.length) {
+    const segments = path.split(/[?#]/)[0].split("/");
+    const templates = matchTemplates(req.method, path).map((t) => t.split("/"));
+    for (const index of converted) {
+      if (templates.some((t) => t[index] === "{data_source_id}")) slots.push({ in: "path", index, id: segments[index] });
+    }
+  }
+  const query = normaliseQuery(req.query, slots);
+  // The markdown endpoints take Markdown text; only their id keys are looked at.
+  const extra = !/\/markdown$/.test(path.split(/[?#]/)[0]);
+  const body = normaliseBody(req.body, [], extra, slots);
+  if (path === req.path && body === req.body && query === req.query) return req;
+  return { ...req, path, body, ...(query === req.query ? {} : { query }) };
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * The data source a database id stands for: its one data source, or undefined to keep the id as
+ * given (it isn't a database, or Notion doesn't know it). Several is an error naming each.
+ */
+async function dataSourceOf(env: Env, id: string): Promise<string | undefined> {
+  let db: unknown;
+  try {
+    db = await notionRequest(env, { method: "GET", path: `/v1/databases/${id}` });
+  } catch (e) {
+    const status = (e as { status?: unknown } | null)?.status;
+    // 403: the integration may write without being allowed to read the database (insert-only);
+    // the id is kept and the endpoint itself decides.
+    if (status === 404 || status === 400 || status === 403) return undefined;
+    throw e;
+  }
+  if (!isObj(db) || db.object !== "database" || !Array.isArray(db.data_sources)) return undefined;
+  const sources = db.data_sources.filter(isObj);
+  if (sources.length === 1 && typeof sources[0].id === "string") return sources[0].id;
+  if (sources.length > 1) {
+    const names = sources.map((s) => `"${typeof s.name === "string" ? s.name : "(untitled)"}" (${String(s.id)})`).join(", ");
+    throw new Error(`the database link ${id} has ${sources.length} data sources: ${names}. Pass the data source id you mean`);
+  }
+  return undefined;
+}
+
+function setAt(value: unknown, at: Key[], to: unknown): unknown {
+  if (!at.length) return to;
+  const [head, ...rest] = at;
+  if (Array.isArray(value)) return value.map((v, i) => (i === head ? setAt(v, rest, to) : v));
+  const obj = value as Record<string, unknown>;
+  return { ...obj, [head]: setAt(obj[head], rest, to) };
+}
+
+/** Most database links looked up in one call (each is a subrequest). */
+export const MAX_LINK_LOOKUPS = 10;
+
+/**
+ * A database link where a data source id goes becomes the database's data source. Only values
+ * that came from a link are looked up (a cached schema read), so a bare id costs nothing.
+ */
+export async function resolveDataSourceLinks<R extends IdRequest>(env: Env, req: R, slots: DataSourceSlot[]): Promise<R> {
+  if (!slots.length) return req;
+  const ids = new Set(slots.map((s) => s.id));
+  // Each lookup is a subrequest (50 per call on Workers Free): refuse before any is spent.
+  if (ids.size > MAX_LINK_LOOKUPS) {
+    throw new Error(
+      `${ids.size} Notion links sit where a data source id goes; at most ${MAX_LINK_LOOKUPS} are looked up per call. Nothing was sent; pass data source ids (GET /v1/databases/{id} → data_sources[])`,
+    );
+  }
+  const found = new Map<string, string>();
+  for (const id of ids) {
+    const ds = await dataSourceOf(env, id);
+    if (ds) found.set(id, ds);
+  }
+  if (!found.size) return req;
+  let { path, body, query } = req;
+  for (const slot of slots) {
+    const ds = found.get(slot.id);
+    if (!ds) continue;
+    if (slot.in === "path") {
+      const end = path.search(/[?#]/);
+      const segments = (end < 0 ? path : path.slice(0, end)).split("/");
+      segments[slot.index] = ds;
+      path = segments.join("/") + (end < 0 ? "" : path.slice(end));
+    } else if (slot.in === "body") {
+      body = setAt(body, slot.at, ds);
+    } else if (query) {
+      const v = query[slot.key];
+      query = { ...query, [slot.key]: slot.index === undefined ? ds : (v as unknown[]).map((x, i) => (i === slot.index ? ds : x)) };
+    }
+  }
+  return { ...req, path, body, ...(query === req.query ? {} : { query }) };
 }
