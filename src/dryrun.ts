@@ -6,11 +6,12 @@
  *
  * `dryRun` previews a prepared request without sending it: the endpoint it matches, warnings
  * from a light check against the bundled spec, and, for an edit or delete, one GET of the target.
- * A dry run never sends anything but that GET: no write, no requestWithRecovery, no retry of a
+ * A dry run never sends anything but that GET (and, in preparation, the read that turns a database
+ * link into its data source): no write, no requestWithRecovery, no retry of a
  * write, and so no schema-cache clear or schemaGen bump (only a non-GET does those).
  */
 import { hoistFilterProperties, parseBody } from "./body.ts";
-import { normaliseIds } from "./ids.ts";
+import { type DataSourceSlot, normaliseIds, resolveDataSourceLinks } from "./ids.ts";
 import { type Env, type NotionRequest, notionRequest, spec } from "./notion.ts";
 import { findOperation, type Op, OPS } from "./ops.ts";
 import { guardedPageId, guardMatches } from "./recover.ts";
@@ -32,11 +33,17 @@ export interface ToolRequest {
   betas?: string[];
 }
 
-/** The request as it will be sent: a JSON-string body unwrapped, filter_properties moved to the query, Notion links turned into ids. */
-export async function prepareRequest(args: ToolRequest): Promise<ToolRequest> {
+/**
+ * The request as it will be sent: a JSON-string body unwrapped, filter_properties moved to the query,
+ * Notion links turned into ids, and a database link where a data source id goes resolved to its
+ * data source (one GET /v1/databases/{id} per such link; bare ids are never looked up).
+ */
+export async function prepareRequest(env: Env, args: ToolRequest): Promise<ToolRequest> {
   const { method, path, query, body, betas } = args;
   // Pasted Notion links become ids first: the path is classified and cached by what is sent.
-  return normaliseIds(hoistFilterProperties({ method, path, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }));
+  const slots: DataSourceSlot[] = [];
+  const linked = normaliseIds(hoistFilterProperties({ method, path, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }), slots);
+  return resolveDataSourceLinks(env, linked, slots);
 }
 
 // ---------------------------------------------------------------------------

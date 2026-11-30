@@ -14,6 +14,7 @@ const PAGE_LINK = `https://www.notion.so/Roadmap-${PAGE.replaceAll("-", "")}`;
 const DS = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const BLOCK = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a";
 const EDITED = "2026-11-28T12:00:00.000Z";
+const DB = "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b";
 
 beforeEach(() => resetSchemaStateForTests());
 
@@ -21,6 +22,7 @@ const title = (s) => [{ type: "text", text: { content: s }, plain_text: s }];
 const objects = {
   [`/v1/pages/${PAGE}`]: { object: "page", id: PAGE, in_trash: false, last_edited_time: EDITED, properties: { Name: { type: "title", title: title("Roadmap") } } },
   [`/v1/blocks/${BLOCK}`]: { object: "block", id: BLOCK, type: "paragraph", paragraph: { rich_text: [] }, in_trash: false, last_edited_time: EDITED },
+  [`/v1/databases/${DB}`]: { object: "database", id: DB, data_sources: [{ id: DS, name: "Tasks" }] },
   [`/v1/data_sources/${DS}`]: { object: "data_source", id: DS, title: title("Tasks"), in_trash: false, last_edited_time: EDITED, properties: {} },
 };
 
@@ -47,7 +49,7 @@ async function notion(fn, { failReads = false } = {}) {
   }
 }
 
-const preview = (args, expected) => notion(async () => dryRun(env, await prepareRequest(args), expected));
+const preview = (args, expected) => notion(async () => dryRun(env, await prepareRequest(env, args), expected));
 const writes = (calls) => calls.filter((c) => c.method !== "GET");
 
 const CASES = {
@@ -71,7 +73,7 @@ for (const [name, args] of Object.entries(CASES)) {
     assert.equal(dry.value.dry_run, true);
     assert.equal(dry.value.sent, false);
 
-    const real = await notion(async () => requestWithRecovery(env, await prepareRequest(args), (d) => d));
+    const real = await notion(async () => requestWithRecovery(env, await prepareRequest(env, args), (d) => d));
     const [sent] = writes(real.calls);
     assert.equal(dry.value.request.method, sent.method);
     assert.equal(dry.value.request.path, sent.path);
@@ -103,7 +105,7 @@ test("in_trash or archived true in a PATCH is warned", async () => {
 });
 
 test("a target that can't be read is a warning, not an error", async () => {
-  const { value, calls } = await notion(async () => dryRun(env, await prepareRequest(CASES["PATCH page"])), { failReads: true });
+  const { value, calls } = await notion(async () => dryRun(env, await prepareRequest(env, CASES["PATCH page"])), { failReads: true });
   assert.deepEqual(writes(calls), []);
   assert.equal(value.target, null);
   assert.equal(value.checks.target, "unreadable");
@@ -175,4 +177,14 @@ test("the tool_call line marks a dry run, and only a dry run", async () => {
   await run({ method: "POST", path: "/v1/pages" });
   assert.equal(JSON.parse(lines[0]).dry_run, true);
   assert.equal("dry_run" in JSON.parse(lines[1]), false);
+});
+
+test("a database link where a data source id goes is previewed as its data source, with reads only", async () => {
+  const link = `https://www.notion.so/Tasks-${DB.replaceAll("-", "")}`;
+  const { value, calls } = await notion(async () =>
+    dryRun(env, await prepareRequest(env, { method: "POST", path: `/v1/data_sources/${link}/query`, body: { page_size: 1 } })),
+  );
+  assert.equal(value.request.path, `/v1/data_sources/${DS}/query`);
+  assert.equal(value.operation_id, "query-data-source");
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/databases/${DB}`]);
 });

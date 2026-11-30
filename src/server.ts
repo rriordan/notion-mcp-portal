@@ -144,7 +144,7 @@ function buildServer(env: Env): McpServer {
     },
     timed("notion_request", async ({ method, path: given, query, body, format, offset, betas, expect_last_edited_time, dry_run }) => {
       try {
-        const normalised = await prepareRequest({ method, path: given, query, body, betas });
+        const normalised = await prepareRequest(env, { method, path: given, query, body, betas });
         // Before anything that sends: a dry run reads at most its target, and never writes.
         if (dry_run) return text(await dryRun(env, normalised, expect_last_edited_time));
         const { path } = normalised;
