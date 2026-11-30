@@ -4,6 +4,24 @@
 
 Stringified body parts are unwrapped, a pasted Notion link works where an id goes, and `governance_bundle`'s fan-out and Preferences paging are bounded.
 
+### Added
+
+- **Notion links where an id goes**: `notion_request` accepts a pasted Notion link
+  (`notion.so`, `www.notion.so`, `app.notion.com`, `notion.site` and its subdomains) anywhere in
+  the path, and as the value of `page_id`, `database_id`, `data_source_id` or `block_id` at any
+  depth in the body, and sends the id the link contains, dashed (the link may hold it with or
+  without dashes). A peek link's `p` wins over the page behind it, a block link's `#fragment` wins
+  under `/v1/blocks/` and in `block_id` (one that isn't an id is refused), and `v` is ignored. A link is not looked up: a database
+  link gives the database id, not a data source id (get that from `GET /v1/databases/{id}` →
+  `data_sources[]`). A Notion link with no id is refused before anything is sent. So is a link in
+  the path whose `?query` holds a `/` or is followed by more path (`<link>?pvs=4/children`), since
+  a query value may contain `/` and where it ends can't be known: pass the bare id, or drop the
+  link's `?query`. A path link whose query ends the path or stops at a `#fragment` still works, and
+  a body id value is parsed whole. Before, Notion answered 400 or 404.
+- A path link is also refused when its query holds an API parameter (`filter_properties`, `page_size`,
+  `start_cursor`) or its `#fragment` runs into a `?query`, and values under `metadata` (`POST /v1/sessions`)
+  are never changed.
+
 ### Changed
 
 - `governance_bundle` has at most 4 Notion calls in flight at once (it could start about 9), to

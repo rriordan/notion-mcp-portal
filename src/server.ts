@@ -13,6 +13,7 @@ import { createMcpHandler } from "agents/mcp";
 import { z } from "zod";
 import { BETA_FLAGS } from "./beta";
 import { hoistFilterProperties, parseBody } from "./body";
+import { normaliseIds } from "./ids";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
 import { OPS } from "./ops";
 import { fetchFitted, withPageSize } from "./paging";
@@ -135,19 +136,19 @@ function buildServer(env: Env): McpServer {
           ),
       },
     },
-    timed("notion_request", async ({ method, path, query, body, format, offset, betas, expect_last_edited_time }) => {
+    timed("notion_request", async ({ method, path: given, query, body, format, offset, betas, expect_last_edited_time }) => {
       try {
+        // Pasted Notion links become ids first: the path is classified and cached by what is sent.
+        const normalised = normaliseIds(hoistFilterProperties({ method, path: given, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }));
+        const { path } = normalised;
         const replayable = isReplayable(method, path);
         const fmt = effectiveFormat(method, path, format);
         // An offset re-sends the request; never do that for a write (it would run twice).
         if (offset && !replayable) {
           return text(`offset is only for reads; ${method} ${path} would change Notion again. Read the result back with a GET.`, true);
         }
-        const req = await guardEdit(
-          env,
-          hoistFilterProperties({ method, path, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }),
-          expect_last_edited_time,
-        );
+        // The edit guard reads the page the request will change, so it runs on the normalised path.
+        const req = await guardEdit(env, normalised, expect_last_edited_time);
         if (replayable && !offset) {
           // A long list is re-fetched with a page_size that fits, so its cursor skips nothing.
           // Remember what fit for this endpoint, so the next page is fetched right the first time.
