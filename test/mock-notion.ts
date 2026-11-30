@@ -250,6 +250,16 @@ export async function mockFetch(input: RequestInfo | URL, init?: RequestInit): P
     stats.notionCalls++;
     return json(STATUS_SCHEMA);
   }
+  // A row of mock-status: a page update naming an unknown property is refused (test/hint-e2e.mjs).
+  if (url.pathname === "/v1/pages/mock-status-row" && (method === "GET" || method === "PATCH")) {
+    stats.notionCalls++;
+    const page = { object: "page", id: "mock-status-row", parent: { type: "data_source_id", data_source_id: "mock-status" }, properties: {} };
+    if (method === "GET") return json(page);
+    const props = (JSON.parse(String(init?.body ?? "{}")) as { properties?: Record<string, unknown> }).properties ?? {};
+    const unknown = Object.keys(props).find((k) => !(k in STATUS_SCHEMA.properties));
+    if (unknown !== undefined) return json({ object: "error", status: 400, code: "validation_error", message: `Could not find property with name or id: ${unknown}` }, 400);
+    return json(page);
+  }
   if (beta !== null) {
     return json({ object: "error", status: 400, code: "validation_error", message: `mock: unexpected Notion-Beta header "${beta}"` }, 400);
   }

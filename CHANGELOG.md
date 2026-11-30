@@ -2,10 +2,15 @@
 
 ## 1.15.0
 
-The MCP handler library moves to `agents` 0.34.1, with transport checks that pin how errors reach a client.
+Property hints reach page updates, and the MCP handler library moves to `agents` 0.34.1, with transport checks that pin how errors reach a client.
+
+### Added
+
+- A 400 that names a property the data source doesn't have now gets the property list and the closest name on a page update (`PATCH /v1/pages/{id}`) too: the page is read once to find its parent data source (a `data_source_id` parent, or a `database_id` parent with one data source). A page whose parent isn't a data source, or that can't be read, keeps Notion's error as it was. A page create under a `database_id` parent is resolved the same way. The reads behind any property hint get 5 seconds in all; past that Notion's error goes back as it was, so a slow read never holds up an answer Notion has already given. `dry_run` warns about unknown names in a page update's `properties`, checked against the page it already reads, with no second read.
 
 ### Changed
 
+- `dry_run` puts the "Properties in this data source" line before the unknown-name warnings, and when there are more than 40 warnings it keeps that line and the first unknown name (with its closest match) whatever comes before them.
 - `agents` 0.31.0 to 0.34.1, with the MCP packages it pins exactly as peer dependencies: `@modelcontextprotocol/server` 2.3.1 to 2.4.0 and `@modelcontextprotocol/sdk` 1.32.1 to 1.32.2. The `createMcpHandler` code this Worker calls is byte-identical in both `agents` versions, and no source change was needed. The Worker bundle grows from 4,185.82 KiB (725.42 KiB gzip) to 4,247.84 KiB (741.00 KiB gzip).
 
 ### Tests

@@ -164,10 +164,19 @@ let schemaSuspectUntil = 0;
  * clock can't leave later tests reading `suspect`. `schemaGen` is left alone: it is only compared
  * with itself within one request, so its absolute value can't leak between tests.
  */
-export function resetSchemaStateForTests(): void {
+export function resetSchemaStateForTests(hintBudget = HINT_BUDGET_MS): void {
   schemaCache.clear();
   schemaSuspectUntil = 0;
+  hintBudgetMs = hintBudget;
 }
+
+/**
+ * Most time a property hint may add to a 400 Notion has already returned (its page, database and
+ * schema reads each have their own timeout and retries). Past it the error goes back as it was;
+ * a read still running is ignored.
+ */
+export const HINT_BUDGET_MS = 5_000;
+let hintBudgetMs = HINT_BUDGET_MS;
 
 function schemaCacheKey(method: string, url: URL): string | null {
   return method === "GET" && !url.search && SCHEMA_PATH.test(url.pathname) ? url.pathname : null;
@@ -514,31 +523,60 @@ export async function onlyDataSourceOf(env: Env, databaseId: string): Promise<st
 }
 
 /**
- * The data source whose properties a call names, when the call says which: a data source query or
- * update, a page create under a data source, or a database query (its data source, if only one).
+ * The data source a page parent names: its data_source_id, or a database_id's one data source
+ * (a cached read; undefined if the database has several). Any other parent names none.
  */
-export async function dataSourceOfCall(env: Env, method: string, path: string, body: unknown): Promise<string | undefined> {
+async function dataSourceOfParent(env: Env, parent: unknown): Promise<string | undefined> {
+  const p = parent as { data_source_id?: unknown; database_id?: unknown } | null | undefined;
+  if (typeof p?.data_source_id === "string" && p.data_source_id) return p.data_source_id;
+  if (typeof p?.database_id === "string" && p.database_id) return onlyDataSourceOf(env, p.database_id);
+  return undefined;
+}
+
+/**
+ * The data source whose properties a call names, when the call says which: a data source query or
+ * update, a database query (its data source, if only one), a page create under a data source or a
+ * database, or a page update (the page's parent; `page` is the page when the caller has already
+ * read it, otherwise it is read once, uncached).
+ */
+export async function dataSourceOfCall(env: Env, method: string, path: string, body: unknown, page?: unknown): Promise<string | undefined> {
   let m: RegExpExecArray | null;
   if (method === "POST" && (m = /^\/v1\/data_sources\/([^/]+)\/query$/.exec(path))) return decodeURIComponent(m[1]);
   if (method === "PATCH" && (m = /^\/v1\/data_sources\/([^/]+)$/.exec(path))) return decodeURIComponent(m[1]);
-  if (method === "POST" && path === "/v1/pages") {
-    const ds = (body as { parent?: { data_source_id?: unknown } } | null | undefined)?.parent?.data_source_id;
-    return typeof ds === "string" && ds ? ds : undefined;
+  if (method === "POST" && path === "/v1/pages") return dataSourceOfParent(env, (body as { parent?: unknown } | null | undefined)?.parent);
+  if (method === "PATCH" && (m = PAGE_UPDATE.exec(path))) {
+    const current = page ?? (await notionRequest(env, { method: "GET", path: `/v1/pages/${m[1]}` }));
+    return dataSourceOfParent(env, (current as { parent?: unknown } | null | undefined)?.parent);
   }
   if (method === "POST" && (m = /^\/v1\/databases\/([^/]+)\/query$/.exec(path))) return onlyDataSourceOf(env, decodeURIComponent(m[1]));
   return undefined;
 }
+
+/** A page update's path: PATCH /v1/pages/{id} (not its /markdown or /properties sub-paths). */
+export const PAGE_UPDATE = /^\/v1\/pages\/([^/]+)$/;
 
 /**
  * A 400 that names a property the data source doesn't have ("Could not find property with name or
  * id: X" and the like) gets the data source's property names and the closest one. The schema comes
  * through the schema cache; a cached schema that still has the rejected name is stale, so it is read
  * once more live, and if that one has it too no hint is given (it would recommend the rejected name).
- * If the schema can't be read, the error stays as it was.
+ * If the schema can't be read, or the reads take longer than HINT_BUDGET_MS, the error stays as it was.
  */
 async function propertyHint(env: Env, method: string, path: string, body: unknown, message: string | undefined): Promise<string> {
   const x = unknownPropertyIn(message);
   if (!x) return "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(""), hintBudgetMs);
+  });
+  try {
+    return await Promise.race([propertyHintFor(env, method, path, body, x), late]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function propertyHintFor(env: Env, method: string, path: string, body: unknown, x: string): Promise<string> {
   try {
     const ds = await dataSourceOfCall(env, method, path, body);
     if (!ds) return "";

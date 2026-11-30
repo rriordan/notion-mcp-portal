@@ -93,15 +93,25 @@ const SCHEMA = {
     Due: { id: "d", name: "Due", type: "date" },
   },
 };
+const ROW = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
+const PAGE = { object: "page", id: ROW, parent: { type: "data_source_id", data_source_id: DS, database_id: DB }, properties: {} };
 const invalid = (message) => new Response(JSON.stringify({ object: "error", code: "validation_error", message }), { status: 400 });
 
-/** A fake Notion: GET of the data source answers `schema` (or fails), every other call gets `message`. */
-function fakeNotion(message, { schema = SCHEMA, schemaStatus = 200, seen = [] } = {}) {
+/**
+ * A fake Notion: GET of the data source answers `schema` (or fails), GET of a database lists
+ * `dataSources`, GET of a page answers `page` (or fails with `pageStatus`), every other call gets `message`.
+ */
+function fakeNotion(message, { schema = SCHEMA, schemaStatus = 200, seen = [], page = PAGE, pageStatus = 200, dataSources = [{ id: DS }] } = {}) {
   return async (url, init) => {
     seen.push(`${init.method} ${new URL(url).pathname}`);
     if (init.method === "GET") {
       if (new URL(url).pathname.startsWith("/v1/databases/")) {
-        return new Response(JSON.stringify({ object: "database", id: DB, data_sources: [{ id: DS }] }), { status: 200 });
+        return new Response(JSON.stringify({ object: "database", id: DB, data_sources: dataSources }), { status: 200 });
+      }
+      if (new URL(url).pathname.startsWith("/v1/pages/")) {
+        return pageStatus === 200
+          ? new Response(JSON.stringify(page), { status: 200 })
+          : new Response(JSON.stringify({ object: "error", code: "object_not_found", message: "no page" }), { status: pageStatus });
       }
       return schemaStatus === 200
         ? new Response(JSON.stringify(schema), { status: 200 })
@@ -197,9 +207,107 @@ test("unknown property: two errors in a row read the schema once (cache)", async
 test("unknown property: a 400 on another endpoint is unchanged and reads nothing", async () => {
   const seen = [];
   await withFetch(fakeNotion("Could not find property with name or id: Statuss", { seen }), async () => {
-    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { method: "PATCH", path: "/v1/pages/abc", body: { properties: { Statuss: {} } } }), (e) => !/Properties in this data source/.test(e.message));
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { method: "PATCH", path: "/v1/blocks/abc", body: { paragraph: {} } }), (e) => !/Properties in this data source/.test(e.message));
   });
-  assert.deepEqual(seen, ["PATCH /v1/pages/abc"]);
+  assert.deepEqual(seen, ["PATCH /v1/blocks/abc"]);
+});
+
+// --- unknown property names on page updates and database_id creates (1.15.0) ---------------------
+const UPDATE = { method: "PATCH", path: `/v1/pages/${ROW}`, body: { properties: { Statuss: { status: { name: "Done" } } } } };
+
+test("unknown property: a page update reads the page once and gets the list and the closest name", async () => {
+  const seen = [];
+  await withFetch(fakeNotion("Could not find property with name or id: Statuss", { seen }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, UPDATE), (e) => {
+      assert.ok(e.message.includes("Properties in this data source: Task, Status, Due."), e.message);
+      assert.ok(e.message.includes('Closest to "Statuss": Status.'), e.message);
+      return true;
+    });
+  });
+  assert.deepEqual(seen, [`PATCH /v1/pages/${ROW}`, `GET /v1/pages/${ROW}`, `GET /v1/data_sources/${DS}`]);
+});
+
+test("unknown property: a page update under an older database_id-only parent resolves its one data source", async () => {
+  const seen = [];
+  const page = { ...PAGE, parent: { type: "database_id", database_id: DB } };
+  await withFetch(fakeNotion("Dew is not a property that exists.", { seen, page }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, UPDATE), (e) => e.message.includes('Closest to "Dew": Due.'));
+  });
+  assert.deepEqual(seen, [`PATCH /v1/pages/${ROW}`, `GET /v1/pages/${ROW}`, `GET /v1/databases/${DB}`, `GET /v1/data_sources/${DS}`]);
+});
+
+for (const [why, opts] of [
+  ["a page whose parent is a page", { page: { ...PAGE, parent: { type: "page_id", page_id: DB } } }],
+  ["a page that can't be read", { pageStatus: 404 }],
+]) {
+  test(`unknown property: ${why} keeps the error exactly as it was`, async () => {
+    const message = "Could not find property with name or id: Statuss";
+    const seen = [];
+    await withFetch(fakeNotion(message, { ...opts, seen }), async () => {
+      await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, UPDATE), (e) => {
+        assert.ok(e.message.startsWith(`Notion API 400 validation_error: ${message}${errorTag(400, "validation_error", null, true)}`), e.message);
+        assert.doesNotMatch(e.message, /Properties in this data source|Closest/);
+        return true;
+      });
+    });
+    assert.deepEqual(seen, [`PATCH /v1/pages/${ROW}`, `GET /v1/pages/${ROW}`]);
+  });
+}
+
+test("unknown property: each page-update error reads the page and the schema once, live", async () => {
+  // A page update that sets properties is a schema write (it can add a select option), so it
+  // clears the schema cache: the second error reads the schema again, and nothing more.
+  const seen = [];
+  await withFetch(fakeNotion("Could not find property with name or id: Statuss", { seen }), async () => {
+    for (let i = 0; i < 2; i++) await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, UPDATE), (e) => e.message.includes("Closest"));
+  });
+  const one = [`PATCH /v1/pages/${ROW}`, `GET /v1/pages/${ROW}`, `GET /v1/data_sources/${DS}`];
+  assert.deepEqual(seen, [...one, ...one]);
+});
+
+test("unknown property: a page update's sub-paths are not page updates", async () => {
+  const seen = [];
+  await withFetch(fakeNotion("Could not find property with name or id: Statuss", { seen }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { method: "PATCH", path: `/v1/pages/${ROW}/markdown`, body: { markdown: "x" } }), (e) => !/Closest/.test(e.message));
+  });
+  assert.deepEqual(seen, [`PATCH /v1/pages/${ROW}/markdown`]);
+});
+
+const CREATE_IN_DB = { method: "POST", path: "/v1/pages", body: { parent: { database_id: DB }, properties: { Dew: { date: { start: "2026-12-01" } } } } };
+
+test("unknown property: a create under a database_id parent is resolved to its one data source", async () => {
+  const seen = [];
+  await withFetch(fakeNotion("Dew is not a property that exists.", { seen }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, CREATE_IN_DB), (e) => e.message.includes('Closest to "Dew": Due.'));
+  });
+  assert.deepEqual(seen, ["POST /v1/pages", `GET /v1/databases/${DB}`, `GET /v1/data_sources/${DS}`]);
+});
+
+test("unknown property: a create under a database with two data sources gets no hint", async () => {
+  await withFetch(fakeNotion("Dew is not a property that exists.", { dataSources: [{ id: DS }, { id: "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a" }] }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, CREATE_IN_DB), (e) => !/Properties in this data source/.test(e.message));
+  });
+});
+
+test("unknown property: a hint whose reads run past the budget leaves Notion's error as it was", async () => {
+  const fake = fakeNotion("Could not find property with name or id: Statuss");
+  // The page read answers (404) only after 200 ms; the hint budget is 50 ms.
+  const slow = async (url, init) =>
+    init.method === "GET" && new URL(url).pathname.startsWith("/v1/pages/")
+      ? new Promise((resolve) => setTimeout(() => resolve(new Response(JSON.stringify({ object: "error", code: "object_not_found", message: "no" }), { status: 404 })), 200))
+      : fake(url, init);
+  await withFetch(slow, async () => {
+    resetSchemaStateForTests(50);
+    const started = Date.now();
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, UPDATE), (e) => {
+      assert.match(e.message, /Could not find property with name or id: Statuss/);
+      assert.doesNotMatch(e.message, /Properties in this data source/);
+      return true;
+    });
+    assert.ok(Date.now() - started < 180, `took ${Date.now() - started} ms`);
+    // Let the late read finish while the fake is still in place.
+    await new Promise((r) => setTimeout(r, 250));
+  });
 });
 
 // --- a Notion link as the whole path (1.14.0) ----------------------------------------------------

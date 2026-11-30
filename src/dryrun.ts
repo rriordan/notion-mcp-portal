@@ -7,13 +7,13 @@
  * `dryRun` previews a prepared request without sending it: the endpoint it matches, warnings
  * from a light check against the bundled spec, and, for an edit or delete, one GET of the target.
  * A dry run never sends anything but that GET (and, in preparation, the read that turns a database
- * link into its data source; and, for a query or page create that names properties, the cached
+ * link into its data source; and, for a query, page create or page update that names properties, the cached
  * schema read of its data source, for unknown-name warnings): no write, no requestWithRecovery, no retry of a
  * write, and so no schema-cache clear or schemaGen bump (only a non-GET does those).
  */
 import { hoistFilterProperties, parseBody } from "./body.ts";
 import { type DataSourceSlot, linkPathRefusal, normaliseIds, resolveDataSourceLinks } from "./ids.ts";
-import { applyQuery, dataSourceOfCall, type Env, type NotionRequest, notionRequest, readDataSourceSchema, requestUrl, spec } from "./notion.ts";
+import { applyQuery, dataSourceOfCall, type Env, type NotionRequest, notionRequest, PAGE_UPDATE, readDataSourceSchema, requestUrl, spec } from "./notion.ts";
 import { closestText, isKnown, listNames, type PropertySet, propertySet } from "./props.ts";
 import { findOperation, type Op, OPS } from "./ops.ts";
 import { guardedPageId, guardMatches } from "./recover.ts";
@@ -71,13 +71,14 @@ function filterProperties(filter: unknown, at: string, out: [string, string][], 
 }
 
 /**
- * The property names a query or a page create names: [where, name]. filter_properties is read from
- * the query as it is sent: the path's own query string with `query` merged in (as notionRequest does).
+ * The property names a query, a page create or a page update names: [where, name]. filter_properties
+ * is read from the query as it is sent: the path's own query string with `query` merged in (as
+ * notionRequest does).
  */
 function namedProperties(req: ToolRequest, url: URL): [string, string][] {
   const out: [string, string][] = [];
   const body = isObj(req.body) ? req.body : {};
-  if (req.method === "POST" && url.pathname === "/v1/pages") {
+  if (isPageWrite(req.method, url.pathname)) {
     if (isObj(body.properties)) for (const k of Object.keys(body.properties)) out.push(["body.properties", k]);
     return out;
   }
@@ -91,16 +92,26 @@ function namedProperties(req: ToolRequest, url: URL): [string, string][] {
   return out;
 }
 
-/** Unknown-name warnings; past `budget` of them no "Closest" is worked out (they'd be cut anyway). */
-async function propertyWarnings(env: Env, req: ToolRequest, url: URL, budget: number): Promise<string[]> {
+/** A page create (POST /v1/pages) or a page update (PATCH /v1/pages/{id}). */
+function isPageWrite(method: string, path: string): boolean {
+  return (method === "POST" && path === "/v1/pages") || (method === "PATCH" && PAGE_UPDATE.test(path));
+}
+
+/**
+ * Unknown-name warnings, led by the data source's property list; past `budget` of them no "Closest"
+ * is worked out (they'd be cut anyway), except for the first, which a cut always keeps. A page update is checked
+ * against `page`, the page dry_run has already read; without it (the read failed) it isn't checked.
+ */
+async function propertyWarnings(env: Env, req: ToolRequest, url: URL, budget: number, page?: Obj): Promise<string[]> {
   const path = url.pathname;
   const isQuery = req.method === "POST" && /^\/v1\/(data_sources|databases)\/[^/]+\/query$/.test(path);
-  if (!isQuery && !(req.method === "POST" && path === "/v1/pages")) return [];
+  if (!isQuery && !isPageWrite(req.method, path)) return [];
+  if (req.method === "PATCH" && !page) return [];
   const named = namedProperties(req, url);
   if (!named.length) return [];
   let set: PropertySet | undefined;
   try {
-    const ds = await dataSourceOfCall(env, req.method, path, req.body);
+    const ds = await dataSourceOfCall(env, req.method, path, req.body, page);
     if (!ds) return [];
     set = propertySet(await readDataSourceSchema(env, ds));
   } catch (e) {
@@ -110,10 +121,11 @@ async function propertyWarnings(env: Env, req: ToolRequest, url: URL, budget: nu
   const warnings: string[] = [];
   for (const [where, name] of named) {
     if (isKnown(set, name)) continue;
-    const near = warnings.length < budget ? closestText(set.names, name) : "";
+    // The first unknown name always gets its "Closest", even past the budget (it is kept when cut).
+    const near = warnings.length < Math.max(1, budget - 1) ? closestText(set.names, name) : "";
     warnings.push(`${where}: "${name}" is not a property in this data source.${near}`);
   }
-  if (warnings.length) warnings.push(`Properties in this data source: ${listNames(set.names)}.`);
+  if (warnings.length) warnings.unshift(`Properties in this data source: ${listNames(set.names)}.`);
   return warnings;
 }
 
@@ -338,7 +350,9 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
   const read = isReplayable(req.method, path);
   const m = read ? null : TARGET.exec(path);
   if (!read) warnings.push(...destructiveWarnings(req, path));
-  warnings.push(...(await propertyWarnings(env, req, url, MAX_WARNINGS - warnings.length)));
+  // The target is read first so a page update's property check reuses it; its warning still comes
+  // after the property warnings.
+  let unreadable: string | undefined;
   if (m && (req.method === "PATCH" || req.method === "DELETE")) {
     try {
       // Live for databases and data sources too: their cached schema may be minutes old.
@@ -349,9 +363,13 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
       checks.target = "read";
     } catch (e) {
       checks.target = "unreadable";
-      warnings.push(`the target couldn't be read: ${message(e).slice(0, 200)}`);
+      unreadable = `the target couldn't be read: ${message(e).slice(0, 200)}`;
     }
   }
+  const propStart = warnings.length;
+  const propWarnings = await propertyWarnings(env, req, url, MAX_WARNINGS - warnings.length, current);
+  warnings.push(...propWarnings);
+  if (unreadable) warnings.push(unreadable);
 
   if (expected !== undefined) {
     try {
@@ -367,7 +385,16 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
     }
   }
 
-  const shown = warnings.length > MAX_WARNINGS ? [...warnings.slice(0, MAX_WARNINGS), `…and ${warnings.length - MAX_WARNINGS} more`] : warnings;
+  // Past MAX_WARNINGS, the property list and the first unknown name are kept whatever comes before
+  // them, so a dry run that found a misspelt property always says so; the rest keep their order.
+  let shown = warnings;
+  if (warnings.length > MAX_WARNINGS) {
+    const keep = new Set<number>();
+    for (let i = propStart; i < propStart + Math.min(2, propWarnings.length); i++) keep.add(i);
+    let room = MAX_WARNINGS - keep.size;
+    shown = warnings.filter((_, i) => keep.has(i) || room-- > 0);
+    shown.push(`…and ${warnings.length - shown.length} more`);
+  }
   const reply: DryRunReply = {
     dry_run: true,
     sent: false,
