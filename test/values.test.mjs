@@ -133,6 +133,27 @@ test("non-page responses fall back to compact", () => {
   });
 });
 
+const span = (s, code = false, href = null) => ({ type: "text", plain_text: s, href, annotations: { code, italic: true } });
+
+test("a title with a code span keeps it as backticks in values format", () => {
+  const page = {
+    object: "page",
+    id: "p1",
+    url: "u",
+    last_edited_time: "t",
+    properties: { Task: { id: "title", type: "title", title: [span("Fix "), span("compact.ts", true), span(" bug")] } },
+  };
+  assert.equal(valuesNotion(page).props.Task, "Fix `compact.ts` bug");
+});
+
+test("values rich text: code, code with a backtick, plain text, and a linked code span", () => {
+  assert.equal(propertyValue({ type: "rich_text", rich_text: [span("npm test", true)] }), "`npm test`");
+  assert.equal(propertyValue({ type: "rich_text", rich_text: [span("a`b", true)] }), "`` a`b ``");
+  assert.equal(propertyValue({ type: "rich_text", rich_text: [span("plain"), span("x", true), span("y", true)] }), "plain`xy`");
+  // values leaves links out, as before; only the code span survives.
+  assert.equal(propertyValue({ type: "rich_text", rich_text: [span("x.ts", true, "https://x.y")] }), "`x.ts`");
+});
+
 test("unknown property types pass through their value", () => {
   assert.equal(propertyValue({ type: "email", email: "a@b.c" }), "a@b.c");
   assert.equal(propertyValue({ type: "unique_id", unique_id: { prefix: "T", number: 4 } }), "T-4");
