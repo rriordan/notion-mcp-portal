@@ -19,6 +19,16 @@ Stringified body parts are unwrapped, a pasted Notion link works where an id goe
   section that can't fit beside the warnings its follow-up call would raise again (the README's
   unrendered-block or truncation notes, the Preferences paging entry) now comes back null with an
   `errors` entry saying how to read it with `notion_request`, as an oversized section already did.
+- **Stringified parts of a body are unwrapped**: some clients send nested parts of
+  `notion_request`'s body as JSON strings (`{ "filter": "{\"property\":...}" }`), which Notion
+  rejected with 400 validation_error. A string is now parsed in two places only: at the top
+  level of the body for `filter`, `sorts`, `properties`, `children`, `parent`, `icon`, `cover`
+  and `title`, and anywhere inside `filter` for `and`, `or` and `filter` (compound filters).
+  It must parse to an object, or to a list whose items are all objects (`title` only to a non-empty list), so a
+  plain-text meeting note title such as `[2025, 2026]` stays as sent. Nothing else is unwrapped at depth, so page text,
+  `rich_text`, captions (including a chart view's `configuration.caption`), descriptions,
+  nested `children`, property values and filter values stay as sent; a string that doesn't
+  parse is passed on so Notion's error names the field.
 
 ## 1.11.0
 
