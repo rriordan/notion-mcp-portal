@@ -17,6 +17,10 @@ The bundled Notion spec catches up with Notion's change to views, the `filter_pr
 - `npm run smoke` checks property hints: a query with a misspelt name in `filter_properties` comes back with the data source's properties and the closest name, and a `dry_run` page update with a misspelt property warns the same way. Both are reads.
 - A unit test pins the decimal bucket fields in the view operations' lookup.
 
+### CI
+
+- The weekly spec drift check also runs on Thursdays (09:43 UTC), since GitHub can drop a scheduled run when it is busy; the first Monday run never started. A drift that hasn't changed since the issue's latest update no longer gets another comment.
+
 ## 1.15.0
 
 Property hints reach page updates, and the MCP handler library moves to `agents` 0.34.1, with transport checks that pin how errors reach a client.
