@@ -1,8 +1,8 @@
 {
   "source": "https://developers.notion.com/openapi.json",
-  "last_modified": "Tue, 24 Nov 2026 21:21:26 GMT",
-  "etag": "W/\"4ORiz1Oq-w_cSi8q\"",
-  "sha256": "0d96224aebbd06679c1d10c19952b98476ef34ee0ed627c1ec30b33a2a3075b2",
+  "last_modified": "Mon, 30 Nov 2026 16:52:16 GMT",
+  "etag": "W/\"1lTKe6Lu7lYu8q28\"",
+  "sha256": "48a964db9d76b3c8e104a1e7069272bc11af3699041a47326de8bc27d4419223",
   "latest_versions": [
     "2026-03-11"
   ],
@@ -36,7 +36,7 @@
     "GET /v1/users/me": "4615c3e6a30d5a35c34cd3d5f76ffd05e8fa0a111d475c216fe077cb0e48e33d",
     "GET /v1/users/{user_id}": "0d0ceadeca3a949fd850df8ad0db359a3b0842b31f0e9aa80d9bf691afa4b345",
     "GET /v1/views": "cb08cd0b7b9d0e8e90e8a3d90f7653aef9be74f33a75bd5e47cec71317da7fef",
-    "GET /v1/views/{view_id}": "d8454e5d6343952e591ae78fb38bc8190a0313442a9115cd8accff20b547ab73",
+    "GET /v1/views/{view_id}": "a9149d661f7863b7c916f0bcc417926767453fa485f617bd19948134e984a55d",
     "GET /v1/views/{view_id}/queries/{query_id}": "08b260bef43572ef077a1447ccfc0c1132517490a299a5fdf4a25ae7e0d4fd04",
     "PATCH /v1/agents/{agent_id}": "8e2c67fe5a479ff3a1b9d039cbfdf3e699fda95b024e9eb1147e33475a8aca52",
     "PATCH /v1/agents/{agent_id}/credit_limit": "e018ed71439fea4674798cfb6dc7f545c58f337d19a9c05ee667cd4d05a661f3",
@@ -49,7 +49,7 @@
     "PATCH /v1/meeting_notes/{meeting_note_id}": "d48d78aab9028d8e126a46edcc7aad027c844114e635a0a27dd67c098852f306",
     "PATCH /v1/pages/{page_id}": "f7f510bde9e23591ded4ef2d8adf344bee6414cac1e843fb1489486df95dad1b",
     "PATCH /v1/pages/{page_id}/markdown": "3d2c7afdcffdc1202dfe9d8870615cee44a66af38f3ee2e2a7619d4b379e1179",
-    "PATCH /v1/views/{view_id}": "bf3d7860f22315c8202b228727267a58facfbb1de186e4d6c842136900c4323f",
+    "PATCH /v1/views/{view_id}": "d2ae942ec1da2ec8c7379bc47e613238631542ff28fb8441abcd3af0de1805d3",
     "POST /v1/agents/batch": "9f75ac6eaf3a620b1ce40c501d6b42137755effc14a598d9aba95fa285c29e36",
     "POST /v1/agents/query": "29e067ab9a0ca3748e2d33d5242a4d433352125f39a3d038b1fccde946fa70e8",
     "POST /v1/ai/skills/{id}/upload": "2c557c698617c387263b5702cd3f41beea685ebcc0986a32666ae90a4c072373",
@@ -70,7 +70,7 @@
     "POST /v1/sessions/query": "11ec31da037c48628f111e21a8ffb617d918938dbd19889375c2bd92381b38c3",
     "POST /v1/sessions/{session_id}/cancel": "04c8fcbb7a4299f41fb7f79fd5ec7ee2db8a927c60752dc02fbf1ab0265f5a88",
     "POST /v1/sessions/{session_id}/events/query": "0f7b36b3132ea82dfdefa4133eb5c52d7678fc5b7e2d360d7f16eb99acd3ad71",
-    "POST /v1/views": "06b777b30385165460a6ed89d7ca2aa1ade6719b6da6a35d6878a07e88a12f14",
+    "POST /v1/views": "bc1de3e52d06b7b6ff732398104e924f833e4a0c489ef97df9f538437e2701e6",
     "POST /v1/views/{view_id}/queries": "ce9bd5aa100fa104de6fb041f1aa680cf4c700026b3dde5e57047ea4742463ef"
   }
 }

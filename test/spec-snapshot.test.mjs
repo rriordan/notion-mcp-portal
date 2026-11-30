@@ -109,3 +109,16 @@ test("upload operations say notion_request can't send their multipart body", () 
   assert.ok(marked.some((o) => o.path === "/v1/file_uploads/{file_upload_id}/send"));
   for (const o of marked) assert.equal("application/json" in (o.op.requestBody?.content ?? {}), false);
 });
+
+test("view number grouping takes decimal bucket sizes (Notion spec refresh, 1.16.0)", () => {
+  const viewOps = operations(spec).filter((o) => ["POST /v1/views", "PATCH /v1/views/{view_id}"].includes(keyOf(o)));
+  assert.equal(viewOps.length, 2);
+  const used = componentsUsed(spec, viewOps.map((o) => o.op));
+  for (const name of ["numberGroupByConfigRequest", "formulaNumberSubGroupByRequest"]) {
+    assert.ok(used.has(`schemas/${name}`), `${name} is reached from the view operations`);
+    const reply = JSON.stringify(describeComponent(spec, `#/components/schemas/${name}`));
+    assert.match(reply, /"range_size":\{"type":"number","exclusiveMinimum":0/, name);
+    assert.match(reply, /"range_start":\{"type":"number"/, name);
+    assert.doesNotMatch(reply, /"range_(size|start|end)":\{"type":"integer"/, name);
+  }
+});
