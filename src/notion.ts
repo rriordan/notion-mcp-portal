@@ -514,20 +514,37 @@ export async function onlyDataSourceOf(env: Env, databaseId: string): Promise<st
 }
 
 /**
- * The data source whose properties a call names, when the call says which: a data source query or
- * update, a page create under a data source, or a database query (its data source, if only one).
+ * The data source a page parent names: its data_source_id, or a database_id's one data source
+ * (a cached read; undefined if the database has several). Any other parent names none.
  */
-export async function dataSourceOfCall(env: Env, method: string, path: string, body: unknown): Promise<string | undefined> {
+async function dataSourceOfParent(env: Env, parent: unknown): Promise<string | undefined> {
+  const p = parent as { data_source_id?: unknown; database_id?: unknown } | null | undefined;
+  if (typeof p?.data_source_id === "string" && p.data_source_id) return p.data_source_id;
+  if (typeof p?.database_id === "string" && p.database_id) return onlyDataSourceOf(env, p.database_id);
+  return undefined;
+}
+
+/**
+ * The data source whose properties a call names, when the call says which: a data source query or
+ * update, a database query (its data source, if only one), a page create under a data source or a
+ * database, or a page update (the page's parent; `page` is the page when the caller has already
+ * read it, otherwise it is read once, uncached).
+ */
+export async function dataSourceOfCall(env: Env, method: string, path: string, body: unknown, page?: unknown): Promise<string | undefined> {
   let m: RegExpExecArray | null;
   if (method === "POST" && (m = /^\/v1\/data_sources\/([^/]+)\/query$/.exec(path))) return decodeURIComponent(m[1]);
   if (method === "PATCH" && (m = /^\/v1\/data_sources\/([^/]+)$/.exec(path))) return decodeURIComponent(m[1]);
-  if (method === "POST" && path === "/v1/pages") {
-    const ds = (body as { parent?: { data_source_id?: unknown } } | null | undefined)?.parent?.data_source_id;
-    return typeof ds === "string" && ds ? ds : undefined;
+  if (method === "POST" && path === "/v1/pages") return dataSourceOfParent(env, (body as { parent?: unknown } | null | undefined)?.parent);
+  if (method === "PATCH" && (m = PAGE_UPDATE.exec(path))) {
+    const current = page ?? (await notionRequest(env, { method: "GET", path: `/v1/pages/${m[1]}` }));
+    return dataSourceOfParent(env, (current as { parent?: unknown } | null | undefined)?.parent);
   }
   if (method === "POST" && (m = /^\/v1\/databases\/([^/]+)\/query$/.exec(path))) return onlyDataSourceOf(env, decodeURIComponent(m[1]));
   return undefined;
 }
+
+/** A page update's path: PATCH /v1/pages/{id} (not its /markdown or /properties sub-paths). */
+export const PAGE_UPDATE = /^\/v1\/pages\/([^/]+)$/;
 
 /**
  * A 400 that names a property the data source doesn't have ("Could not find property with name or

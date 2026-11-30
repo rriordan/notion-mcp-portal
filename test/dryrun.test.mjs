@@ -15,12 +15,14 @@ const DS = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const BLOCK = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a";
 const EDITED = "2026-11-28T12:00:00.000Z";
 const DB = "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b";
+const ROW = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
 
 beforeEach(() => resetSchemaStateForTests());
 
 const title = (s) => [{ type: "text", text: { content: s }, plain_text: s }];
 const objects = {
   [`/v1/pages/${PAGE}`]: { object: "page", id: PAGE, in_trash: false, last_edited_time: EDITED, properties: { Name: { type: "title", title: title("Roadmap") } } },
+  [`/v1/pages/${ROW}`]: { object: "page", id: ROW, in_trash: false, last_edited_time: EDITED, parent: { type: "data_source_id", data_source_id: DS, database_id: DB }, properties: { Name: { type: "title", title: title("Row") } } },
   [`/v1/blocks/${BLOCK}`]: { object: "block", id: BLOCK, type: "paragraph", paragraph: { rich_text: [] }, in_trash: false, last_edited_time: EDITED },
   [`/v1/databases/${DB}`]: { object: "database", id: DB, data_sources: [{ id: DS, name: "Tasks" }] },
   [`/v1/data_sources/${DS}`]: { object: "data_source", id: DS, title: title("Tasks"), in_trash: false, last_edited_time: EDITED, properties: {
@@ -169,11 +171,11 @@ test("dry_run warns for unknown property names in a nested filter, sorts and fil
   });
   assert.deepEqual(writes(calls), []);
   assert.deepEqual(value.warnings, [
+    "Properties in this data source: Name, Status, Due.",
     'filter.and[1].or[0]: "Statuss" is not a property in this data source. Closest to "Statuss": Status.',
     'filter.and[1].or[1]: "Budget" is not a property in this data source.',
     'sorts[0]: "due" is not a property in this data source. Closest to "due": Due.',
     'query filter_properties: "Nmae" is not a property in this data source. Closest to "Nmae": Name.',
-    "Properties in this data source: Name, Status, Due.",
   ]);
 });
 
@@ -185,8 +187,8 @@ test("dry_run warns for unknown property names in a page create under a data sou
   });
   assert.deepEqual(writes(calls), []);
   assert.deepEqual(value.warnings, [
-    'body.properties: "Stauts" is not a property in this data source. Closest to "Stauts": Status.',
     "Properties in this data source: Name, Status, Due.",
+    'body.properties: "Stauts" is not a property in this data source. Closest to "Stauts": Status.',
   ]);
 });
 
@@ -205,6 +207,41 @@ test("dry_run gives no property warning for valid names and ids, and reads the s
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/data_sources/${DS}`]);
 });
 
+test("dry_run warns for unknown property names in a page update, reusing its page read", async () => {
+  const { value, calls } = await preview({
+    method: "PATCH",
+    path: `/v1/pages/${ROW}`,
+    body: { in_trash: true, properties: { Name: { title: title("x") }, Stauts: { status: { name: "Done" } } } },
+  });
+  assert.deepEqual(writes(calls), []);
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/pages/${ROW}`, `GET /v1/data_sources/${DS}`], "one page read, shared");
+  assert.deepEqual(value.warnings, [
+    "in_trash: true moves the target to the trash",
+    "Properties in this data source: Name, Status, Due.",
+    'body.properties: "Stauts" is not a property in this data source. Closest to "Stauts": Status.',
+  ]);
+});
+
+test("dry_run: a page update with valid names and ids, or under a non-data-source parent, has no property warning", async () => {
+  const valid = await preview({ method: "PATCH", path: `/v1/pages/${ROW}`, body: { properties: { Name: { title: title("x") }, "s%3Ax": { status: { name: "Done" } }, d: { date: null } } } });
+  assert.deepEqual(valid.value.warnings, []);
+  const plain = await preview({ method: "PATCH", path: `/v1/pages/${PAGE}`, body: { properties: { Nmae: { title: title("x") } } } });
+  assert.deepEqual(plain.value.warnings, []);
+  assert.deepEqual(plain.calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/pages/${PAGE}`]);
+});
+
+test("dry_run: a page update whose page can't be read isn't property-checked, and says the page couldn't be read", async () => {
+  const { value, calls } = await notion(async () => dryRun(env, await prepareRequest(env, { method: "PATCH", path: `/v1/pages/${ROW}`, body: { properties: { Stauts: {} } } })), { failReads: true });
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/pages/${ROW}`]);
+  assert.equal(value.warnings.length, 1);
+  assert.match(value.warnings[0], /^the target couldn't be read/);
+});
+
+test("dry_run warns for unknown property names in a page create under a database_id parent", async () => {
+  const { value } = await preview({ method: "POST", path: "/v1/pages", body: { parent: { database_id: DB }, properties: { Dew: { date: null } } } });
+  assert.deepEqual(value.warnings, ["Properties in this data source: Name, Status, Due.", 'body.properties: "Dew" is not a property in this data source. Closest to "Dew": Due.']);
+});
+
 test("dry_run: an unreadable schema is one warning, not a refusal", async () => {
   const { value } = await notion(async () => dryRun(env, await prepareRequest(env, { method: "POST", path: `/v1/data_sources/${DS}/query`, body: { sorts: [{ property: "X" }] } })), { failReads: true });
   assert.equal(value.dry_run, true);
@@ -217,7 +254,8 @@ test("dry_run: a 5,000-character unknown name and 200 unknown names come back qu
   const started = Date.now();
   const one = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query`, body: { sorts: [{ property: long }] } });
   assert.equal(one.value.warnings.length, 2);
-  assert.doesNotMatch(one.value.warnings[0], /Closest/, "no suggestion for a name over 100 characters");
+  assert.match(one.value.warnings[0], /^Properties in this data source/);
+  assert.doesNotMatch(one.value.warnings[1], /Closest/, "no suggestion for a name over 100 characters");
   const many = await preview({
     method: "POST",
     path: `/v1/data_sources/${DS}/query`,
@@ -236,15 +274,16 @@ test("dry_run: past the warning budget no Closest is worked out", async () => {
     body: { filter: { or: Array.from({ length: 45 }, () => ({ property: "Statuss", status: { equals: "x" } })) } },
   });
   assert.equal(value.warnings.length, 41);
-  assert.ok(value.warnings.slice(0, 40).every((w) => w.endsWith('Closest to "Statuss": Status.')));
+  assert.equal(value.warnings[0], "Properties in this data source: Name, Status, Due.", "the list comes first, so a cut never drops it");
+  assert.ok(value.warnings.slice(1, 40).every((w) => w.endsWith('Closest to "Statuss": Status.')));
   assert.equal(value.warnings[40], "…and 6 more");
 });
 
 test("dry_run: filter_properties in the path's own query string is checked, merged with query", async () => {
   const { value } = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query?filter_properties=Nmae`, query: { filter_properties: ["Due"] } });
   assert.deepEqual(value.warnings, [
-    'query filter_properties: "Nmae" is not a property in this data source. Closest to "Nmae": Name.',
     "Properties in this data source: Name, Status, Due.",
+    'query filter_properties: "Nmae" is not a property in this data source. Closest to "Nmae": Name.',
   ]);
   // A scalar replaces the path's value, as the sender does.
   const replaced = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query?filter_properties=Nmae`, query: { filter_properties: "Name" } });
