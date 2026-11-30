@@ -1,8 +1,30 @@
 # Changelog
 
+## 1.12.0
+
+Stringified body parts are unwrapped, a pasted Notion link works where an id goes, and `governance_bundle`'s fan-out and Preferences paging are bounded.
+
+### Changed
+
+- `governance_bundle` has at most 4 Notion calls in flight at once (it could start about 9), to
+  stay clear of Notion's rate limit. The reply is unchanged.
+
+### Fixed
+
+- The `governance_bundle` Preferences read can no longer loop forever: it stops if Notion repeats a
+  cursor, or after 20 pages, returns the rows read so far and says in `errors` which happened, how
+  many rows were read, and whether they are in the reply (rows too long for one reply, or moved to
+  `pending`, are said to be left out).
+- Following `governance_bundle`'s `pending` can no longer return the same `pending` forever. A
+  section that can't fit beside the warnings its follow-up call would raise again (the README's
+  unrendered-block or truncation notes, the Preferences paging entry) now comes back null with an
+  `errors` entry saying how to read it with `notion_request`, as an oversized section already did.
+
 ## 1.11.0
 
 The server looks for a page whose create timed out, and page edits can be guarded against overwriting a newer change.
+
+Deployed 2026-11-29 as version `3909056c-956f-4916-aedd-f18e6b0efa1c`; previous version (1.10.0) `749e4848-ad43-4916-895c-b21766f23167`.
 
 ### Added
 
