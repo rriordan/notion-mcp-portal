@@ -393,3 +393,42 @@ test("data source: a link in a page or database slot is not looked up", async ()
   });
   assert.deepEqual(calls, []);
 });
+
+// --- review fixes -------------------------------------------------------------------------------
+
+test("percent-encoded: an API parameter in the link's query is refused, as for a raw link", () => {
+  assert.throws(() => pathOf(`/v1/pages/${enc(`https://www.notion.so/Page-${HEX}?filter_properties=title`)}`), /API parameter/);
+  assert.equal(pathOf(`/v1/pages/${enc(`https://www.notion.so/Page-${HEX}?pvs=4`)}`), `/v1/pages/${ID}`);
+});
+
+test("a view's relation quick filter converts", () => {
+  const link = `https://www.notion.so/ws/Proj-${HEX}`;
+  const body = { quick_filters: { Project: { relation: { contains: link } }, Other: { relation: { does_not_contain: link } } } };
+  assert.deepEqual(normaliseIds({ method: "POST", path: "/v1/views", body }).body, {
+    quick_filters: { Project: { relation: { contains: ID } }, Other: { relation: { does_not_contain: ID } } },
+  });
+});
+
+test("a relation property named metadata still converts; only the body's own metadata is left alone", () => {
+  const link = `https://www.notion.so/Page-${HEX}`;
+  const req = { method: "PATCH", path: `/v1/pages/${ID2}`, body: { properties: { metadata: { relation: [{ id: link }] } } } };
+  assert.deepEqual(normaliseIds(req).body, { properties: { metadata: { relation: [{ id: ID }] } } });
+});
+
+test("data source: a 403 on the database read keeps the id as given (insert-only integrations)", async () => {
+  let out;
+  await withNotion(403, async () => {
+    out = await resolve({ method: "POST", path: "/v1/pages", body: { parent: { data_source_id: `https://www.notion.so/ws/${HEX}` } } });
+  });
+  assert.equal(out.body.parent.data_source_id, ID);
+});
+
+test("data source: more distinct database links than the lookup budget are refused before any read", async () => {
+  const links = Array.from({ length: 11 }, (_, i) => `https://www.notion.so/ws/${HEX.slice(0, 30)}${(16 + i).toString(16)}`);
+  let error;
+  const calls = await withNotion({ object: "database", data_sources: [{ id: DS }] }, async () => {
+    error = await resolve({ method: "GET", path: "/v1/views", query: { data_source_id: links } }).catch((e) => e);
+  });
+  assert.match(error.message, /11 Notion links .* at most 10/);
+  assert.deepEqual(calls, []);
+});
