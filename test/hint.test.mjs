@@ -4,7 +4,9 @@
 // rows are: the database's data source id, looked up once.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { notionRequest, schemaCache } from "../src/notion.ts";
+import { notionRequest, resetSchemaStateForTests } from "../src/notion.ts";
+import { closestName, unknownPropertyIn } from "../src/props.ts";
+import { errorTag } from "../src/retry.ts";
 
 const DB = "fa4a3692-1dad-411e-84e4-d8c7eeb0d664";
 const isDatabase = () =>
@@ -19,12 +21,12 @@ async function withFetch(handler, fn) {
   console.log = () => {};
   globalThis.fetch = handler;
   try {
-    schemaCache.clear();
+    resetSchemaStateForTests();
     return await fn();
   } finally {
     globalThis.fetch = realFetch;
     console.log = realLog;
-    schemaCache.clear();
+    resetSchemaStateForTests();
   }
 }
 
@@ -78,6 +80,220 @@ test("a database with no data sources still gets the generic hint", async () => 
     },
   );
   assert.equal(n, 2);
+});
+
+// --- unknown property names (1.14.0) ------------------------------------------------------------
+const DS = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+const SCHEMA = {
+  object: "data_source",
+  id: DS,
+  properties: {
+    Task: { id: "title", name: "Task", type: "title" },
+    Status: { id: "a%3Ab", name: "Status", type: "status" },
+    Due: { id: "d", name: "Due", type: "date" },
+  },
+};
+const invalid = (message) => new Response(JSON.stringify({ object: "error", code: "validation_error", message }), { status: 400 });
+
+/** A fake Notion: GET of the data source answers `schema` (or fails), every other call gets `message`. */
+function fakeNotion(message, { schema = SCHEMA, schemaStatus = 200, seen = [] } = {}) {
+  return async (url, init) => {
+    seen.push(`${init.method} ${new URL(url).pathname}`);
+    if (init.method === "GET") {
+      if (new URL(url).pathname.startsWith("/v1/databases/")) {
+        return new Response(JSON.stringify({ object: "database", id: DB, data_sources: [{ id: DS }] }), { status: 200 });
+      }
+      return schemaStatus === 200
+        ? new Response(JSON.stringify(schema), { status: 200 })
+        : new Response(JSON.stringify({ object: "error", code: "object_not_found", message: "no" }), { status: schemaStatus });
+    }
+    return invalid(message);
+  };
+}
+
+const QUERY = { method: "POST", path: `/v1/data_sources/${DS}/query`, body: { filter: { property: "Statuss", status: { equals: "Done" } } } };
+
+for (const [form, message, call, closest] of [
+  ["Could not find property", "Could not find property with name or id: Statuss", QUERY, 'Closest to "Statuss": Status.'],
+  [
+    "filter_properties invalid attribute",
+    `The schema for the data source with the following ID is malformed: ${DS}. The provided filter_properties contains an invalid attribute: Tsk.`,
+    { method: "POST", path: `/v1/data_sources/${DS}/query`, query: { filter_properties: ["Status", "Tsk"] } },
+    'Closest to "Tsk": Task.',
+  ],
+  [
+    "is not a property that exists",
+    "Dew is not a property that exists.",
+    { method: "POST", path: "/v1/pages", body: { parent: { data_source_id: DS }, properties: { Dew: { date: { start: "2026-12-01" } } } } },
+    'Closest to "Dew": Due.',
+  ],
+]) {
+  test(`unknown property (${form}): the error lists the properties and the closest name`, async () => {
+    await withFetch(fakeNotion(message), async () => {
+      await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, call), (e) => {
+        assert.ok(e.message.includes(message), e.message);
+        assert.ok(e.message.includes(" Properties in this data source: Task, Status, Due."), e.message);
+        assert.ok(e.message.includes(closest), e.message);
+        return true;
+      });
+    });
+  });
+}
+
+test("unknown property: a case-only difference names the right case; a PATCH of the data source is covered", async () => {
+  await withFetch(fakeNotion("Could not find property with name or id: status"), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { method: "PATCH", path: `/v1/data_sources/${DS}`, body: { properties: { status: { name: "S" } } } }), (e) =>
+      e.message.includes('Closest to "status": Status.'),
+    );
+  });
+});
+
+test("unknown property: a database query is resolved to its one data source", async () => {
+  const seen = [];
+  await withFetch(fakeNotion("Could not find property with name or id: Statuss", { seen }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { ...QUERY, path: `/v1/databases/${DB}/query` }), (e) => e.message.includes('Closest to "Statuss": Status.'));
+  });
+  assert.deepEqual(seen, [`POST /v1/databases/${DB}/query`, `GET /v1/databases/${DB}`, `GET /v1/data_sources/${DS}`]);
+});
+
+test("unknown property: nothing near gets the list but no Closest", async () => {
+  await withFetch(fakeNotion("Could not find property with name or id: Budget"), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, QUERY), (e) => {
+      assert.ok(e.message.includes("Properties in this data source: Task, Status, Due."), e.message);
+      assert.doesNotMatch(e.message, /Closest/);
+      return true;
+    });
+  });
+});
+
+test("unknown property: more than 40 properties are listed as the first 40 and a count", async () => {
+  const properties = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`P${i}`, { id: `p${i}`, name: `P${i}`, type: "number" }]));
+  await withFetch(fakeNotion("Could not find property with name or id: Q", { schema: { object: "data_source", properties } }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, QUERY), (e) => e.message.includes("P38, P39, and 5 more."));
+  });
+});
+
+test("unknown property: if the schema can't be read, the error is exactly what it was", async () => {
+  const message = "Could not find property with name or id: Statuss";
+  await withFetch(fakeNotion(message, { schemaStatus: 404 }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, QUERY), (e) => {
+      assert.equal(
+        e.message,
+        `Notion API 400 validation_error: ${message}${errorTag(400, "validation_error", null, true)} For this endpoint's parameters and body schema, call notion_find_endpoints with operation_id=query-data-source.`,
+      );
+      return true;
+    });
+  });
+});
+
+test("unknown property: two errors in a row read the schema once (cache)", async () => {
+  const seen = [];
+  await withFetch(fakeNotion("Could not find property with name or id: Statuss", { seen }), async () => {
+    for (let i = 0; i < 2; i++) await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, QUERY), (e) => e.message.includes("Closest"));
+  });
+  assert.deepEqual(seen, [`POST /v1/data_sources/${DS}/query`, `GET /v1/data_sources/${DS}`, `POST /v1/data_sources/${DS}/query`]);
+});
+
+test("unknown property: a 400 on another endpoint is unchanged and reads nothing", async () => {
+  const seen = [];
+  await withFetch(fakeNotion("Could not find property with name or id: Statuss", { seen }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { method: "PATCH", path: "/v1/pages/abc", body: { properties: { Statuss: {} } } }), (e) => !/Properties in this data source/.test(e.message));
+  });
+  assert.deepEqual(seen, ["PATCH /v1/pages/abc"]);
+});
+
+// --- a Notion link as the whole path (1.14.0) ----------------------------------------------------
+const PAGE_HEX = "0b1f4c2a9d3e4a718f256c0d1e2f3a4b";
+const PAGE_ID = "0b1f4c2a-9d3e-4a71-8f25-6c0d1e2f3a4b";
+const BLOCK_HEX = "2d3e4f5a6b7c4d8e9f0a1b2c3d4e5f6a";
+const BLOCK_ID = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a";
+
+test("a Notion link as the path is refused with the reads to make, and nothing is sent", async () => {
+  const seen = [];
+  await withFetch(fakeNotion("x", { seen }), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { method: "GET", path: `https://app.notion.com/p/${PAGE_HEX}` }), (e) => {
+      assert.equal(
+        e.message,
+        `That is a Notion link, not an API path. Read the page with GET /v1/pages/${PAGE_ID}/markdown, or GET /v1/pages/${PAGE_ID} for its properties. Nothing was sent.`,
+      );
+      return true;
+    });
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { method: "GET", path: `https://www.notion.so/Roadmap-${PAGE_HEX}#${BLOCK_HEX}` }), (e) => {
+      assert.match(e.message, /^That is a Notion link, not an API path\./);
+      assert.ok(e.message.includes(`GET /v1/blocks/${BLOCK_ID}/children`), e.message);
+      assert.match(e.message, /Nothing was sent\.$/);
+      return true;
+    });
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, { method: "GET", path: "https://example.com/v1/pages/x" }), (e) => {
+      assert.equal(e.message, 'Path must start with /v1/ (got "https://example.com/v1/pages/x")');
+      return true;
+    });
+  });
+  assert.deepEqual(seen, []);
+});
+
+// --- review fixes (1.14.0) -----------------------------------------------------------------------
+const withProps = (...names) => ({ object: "data_source", id: DS, properties: Object.fromEntries(names.map((n, i) => [n, { id: `p${i}`, name: n, type: "rich_text" }])) });
+
+/** GETs of the data source answer `schemas` in turn (the last one repeats); other calls get `message`. */
+function schemaSequence(message, schemas, seen) {
+  let i = 0;
+  return async (url, init) => {
+    seen.push(`${init.method} ${new URL(url).pathname}`);
+    if (init.method === "GET") return new Response(JSON.stringify(schemas[Math.min(i++, schemas.length - 1)]), { status: 200 });
+    return invalid(message);
+  };
+}
+
+test("unknown property: a cached schema that still has the rejected name is read again live", async () => {
+  const seen = [];
+  const call = { ...QUERY, body: { filter: { property: "Status", status: { equals: "Done" } } } };
+  await withFetch(schemaSequence("Could not find property with name or id: Status", [withProps("Task", "Status", "Due"), withProps("Task", "State", "Due")], seen), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, call), (e) => {
+      assert.ok(e.message.includes(" Properties in this data source: Task, State, Due."), e.message);
+      assert.ok(!e.message.includes("Closest to \"Status\": Status."), e.message);
+      return true;
+    });
+  });
+  assert.deepEqual(seen.filter((s) => s.startsWith("GET")).length, 2);
+});
+
+test("unknown property: if the live read still has the rejected name, the error is unchanged", async () => {
+  const seen = [];
+  const message = "Could not find property with name or id: Status";
+  const call = { ...QUERY, body: { filter: { property: "Status", status: { equals: "Done" } } } };
+  await withFetch(schemaSequence(message, [withProps("Task", "Status", "Due")], seen), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, call), (e) => {
+      assert.equal(
+        e.message,
+        `Notion API 400 validation_error: ${message}${errorTag(400, "validation_error", null, true)} For this endpoint's parameters and body schema, call notion_find_endpoints with operation_id=query-data-source.`,
+      );
+      return true;
+    });
+  });
+  assert.deepEqual(seen.filter((s) => s.startsWith("GET")).length, 2);
+});
+
+test("unknown property: names holding '.' or ':' are kept whole; only known Notion prefixes are stripped", async () => {
+  assert.equal(unknownPropertyIn("QA.Statuss is not a property that exists."), "QA.Statuss");
+  assert.equal(unknownPropertyIn("Work: Statuss is not a property that exists."), "Work: Statuss");
+  assert.equal(unknownPropertyIn("Dew is not a property that exists."), "Dew");
+  assert.equal(unknownPropertyIn("body failed validation: Dew is not a property that exists."), "Dew");
+  assert.equal(unknownPropertyIn("Invalid property: Dew is not a property that exists."), "Dew");
+  assert.equal(unknownPropertyIn("Could not find property with name or id: Statuss"), "Statuss");
+  assert.equal(unknownPropertyIn("The provided filter_properties contains an invalid attribute: Tsk."), "Tsk.");
+  const call = { method: "POST", path: "/v1/pages", body: { parent: { data_source_id: DS }, properties: { "Work: Statuss": { status: { name: "x" } } } } };
+  await withFetch(schemaSequence("Work: Statuss is not a property that exists.", [withProps("Task", "Work: Status")], []), async () => {
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, call), (e) => e.message.includes('Closest to "Work: Statuss": Work: Status.'));
+  });
+});
+
+test("closestName: no suggestion for a name over 100 characters; far-off lengths are skipped", () => {
+  assert.equal(closestName(["Status"], "S".repeat(101)), undefined);
+  const started = Date.now();
+  assert.equal(closestName(Array.from({ length: 200 }, (_, i) => `${"y".repeat(5000)}${i}`), "Status"), undefined);
+  assert.ok(Date.now() - started < 200, `took ${Date.now() - started} ms`);
+  assert.equal(closestName(["Status", "Due"], "Statsu"), "Status");
 });
 
 test("other 400s get no extra lookup", async () => {

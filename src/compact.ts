@@ -3,7 +3,7 @@
  * verbose shapes to their value. Pass format: "raw" to notion_request to skip this.
  *
  *  - null fields, request_id, property ids, and in_trash/is_archived/is_locked/archived when false
- *  - rich-text arrays -> plain text (links as [text](url))
+ *  - rich-text arrays -> plain text (links as [text](url), inline code as `text`)
  *  - { object: "user", id } -> id
  *  - select/status/multi_select options { id, name, color } -> name
  *  - Notion-hosted files { type: "file", file: { url, expiry_time } } -> file: a short marker. The signed
@@ -22,8 +22,57 @@ function isRichText(v: unknown): v is Obj[] {
   return Array.isArray(v) && v.length > 0 && v.every((x) => isObj(x) && typeof x.plain_text === "string" && "type" in x);
 }
 
+/**
+ * Wrap text as a Markdown code span, CommonMark-style: a fence longer than any backtick run inside,
+ * and a space of padding when the text has backticks, starts or ends with one, or starts and ends
+ * with a space (the renderer strips one padding space from each end, not the text's own).
+ */
+function codeSpan(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  const pad = longest > 0 || (text.startsWith(" ") && text.endsWith(" ") && text.trim() !== "");
+  return pad ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
+/** A text span marked code (equations and mentions keep their plain text even when marked). */
+function isCode(x: Obj): boolean {
+  return x.type === "text" && isObj(x.annotations) && x.annotations.code === true;
+}
+
+/**
+ * Rich-text spans as text: a text span marked code becomes `text` (other annotations are dropped).
+ * Adjacent code spans with the same link are joined into one code span, since two fences that touch
+ * would read as one. With `links`, a linked span is [text](url); without, links are left out.
+ */
+export function spansToText(items: Obj[], links: boolean): string {
+  let out = "";
+  let code: { text: string; href: string | undefined } | undefined;
+  const flush = () => {
+    if (!code) return;
+    const c = codeSpan(code.text);
+    out += code.href !== undefined ? `[${c}](${code.href})` : c;
+    code = undefined;
+  };
+  for (const x of items) {
+    const text = typeof x.plain_text === "string" ? x.plain_text : "";
+    const href = links && typeof x.href === "string" ? x.href : undefined;
+    if (isCode(x) && text !== "") {
+      if (code && code.href === href) code.text += text;
+      else {
+        flush();
+        code = { text, href };
+      }
+      continue;
+    }
+    flush();
+    out += href !== undefined ? `[${text}](${href})` : text;
+  }
+  flush();
+  return out;
+}
+
 function richTextToString(items: Obj[]): string {
-  return items.map((x) => (typeof x.href === "string" ? `[${x.plain_text}](${x.href})` : (x.plain_text as string))).join("");
+  return spansToText(items, true);
 }
 
 function isOption(v: Obj): boolean {
