@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { dryRun, prepareRequest } from "../src/dryrun.ts";
-import { resetSchemaStateForTests, schemaCache } from "../src/notion.ts";
+import { notionRequest, resetSchemaStateForTests, schemaCache } from "../src/notion.ts";
 import { requestWithRecovery } from "../src/recover.ts";
 import { MAX_TEXT } from "../src/text.ts";
 import { timed } from "../src/timing.ts";
@@ -23,7 +23,11 @@ const objects = {
   [`/v1/pages/${PAGE}`]: { object: "page", id: PAGE, in_trash: false, last_edited_time: EDITED, properties: { Name: { type: "title", title: title("Roadmap") } } },
   [`/v1/blocks/${BLOCK}`]: { object: "block", id: BLOCK, type: "paragraph", paragraph: { rich_text: [] }, in_trash: false, last_edited_time: EDITED },
   [`/v1/databases/${DB}`]: { object: "database", id: DB, data_sources: [{ id: DS, name: "Tasks" }] },
-  [`/v1/data_sources/${DS}`]: { object: "data_source", id: DS, title: title("Tasks"), in_trash: false, last_edited_time: EDITED, properties: {} },
+  [`/v1/data_sources/${DS}`]: { object: "data_source", id: DS, title: title("Tasks"), in_trash: false, last_edited_time: EDITED, properties: {
+    Name: { id: "title", name: "Name", type: "title" },
+    Status: { id: "s%3Ax", name: "Status", type: "status" },
+    Due: { id: "d", name: "Due", type: "date" },
+  } },
 };
 
 /** Run `fn` against a fake Notion; returns every call it got. GETs of known objects answer; anything else echoes a page. */
@@ -136,18 +140,145 @@ test("no matching endpoint is reported, not refused", async () => {
   assert.deepEqual(calls, []);
 });
 
-test("a read is previewed with no call at all", async () => {
+test("a read is previewed with no call at all, or only its data source's cached schema read", async () => {
   for (const args of [
     { method: "GET", path: `/v1/pages/${PAGE_LINK}` },
-    { method: "POST", path: `/v1/data_sources/${DS}/query`, body: { filter_properties: ["Name"] } },
+    { method: "POST", path: `/v1/data_sources/${DS}/query`, body: { page_size: 5 } },
   ]) {
     const { value, calls } = await preview(args);
     assert.deepEqual(calls, []);
     assert.equal(value.target, null);
     assert.equal(value.checks.endpoint, "found");
   }
-  const { value } = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query`, body: { filter_properties: ["Name"] } });
+  const { value, calls } = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query`, body: { filter_properties: ["Name"] } });
   assert.deepEqual(value.request.query, { filter_properties: ["Name"] }, "filter_properties moved to the query, as a real call does");
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/data_sources/${DS}`]);
+  assert.deepEqual(value.warnings, []);
+});
+
+// --- property names (1.14.0) --------------------------------------------------------------------
+test("dry_run warns for unknown property names in a nested filter, sorts and filter_properties", async () => {
+  const { value, calls } = await preview({
+    method: "POST",
+    path: `/v1/data_sources/${DS}/query`,
+    query: { filter_properties: ["Name", "Nmae"] },
+    body: {
+      filter: { and: [{ property: "Status", status: { equals: "Done" } }, { or: [{ property: "Statuss", status: { equals: "x" } }, { property: "Budget", number: { equals: 1 } }] }] },
+      sorts: [{ property: "due", direction: "ascending" }, { timestamp: "created_time", direction: "descending" }],
+    },
+  });
+  assert.deepEqual(writes(calls), []);
+  assert.deepEqual(value.warnings, [
+    'filter.and[1].or[0]: "Statuss" is not a property in this data source. Closest to "Statuss": Status.',
+    'filter.and[1].or[1]: "Budget" is not a property in this data source.',
+    'sorts[0]: "due" is not a property in this data source. Closest to "due": Due.',
+    'query filter_properties: "Nmae" is not a property in this data source. Closest to "Nmae": Name.',
+    "Properties in this data source: Name, Status, Due.",
+  ]);
+});
+
+test("dry_run warns for unknown property names in a page create under a data source", async () => {
+  const { value, calls } = await preview({
+    method: "POST",
+    path: "/v1/pages",
+    body: { parent: { data_source_id: DS }, properties: { Name: { title: title("x") }, Stauts: { status: { name: "Done" } } } },
+  });
+  assert.deepEqual(writes(calls), []);
+  assert.deepEqual(value.warnings, [
+    'body.properties: "Stauts" is not a property in this data source. Closest to "Stauts": Status.',
+    "Properties in this data source: Name, Status, Due.",
+  ]);
+});
+
+test("dry_run gives no property warning for valid names and ids, and reads the schema once", async () => {
+  const { value, calls } = await notion(async () => {
+    const run = async (args) => dryRun(env, await prepareRequest(env, args));
+    await run({ method: "POST", path: "/v1/pages", body: { parent: { data_source_id: DS }, properties: { Name: { title: title("x") }, Due: { date: null } } } });
+    return run({
+      method: "POST",
+      path: `/v1/data_sources/${DS}/query`,
+      query: { filter_properties: ["Name", "s%3Ax", "title"] },
+      body: { filter: { or: [{ property: "Status", status: { equals: "Done" } }, { property: "d", date: { is_empty: true } }] }, sorts: [{ property: "Due", direction: "ascending" }] },
+    });
+  });
+  assert.deepEqual(value.warnings, []);
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/data_sources/${DS}`]);
+});
+
+test("dry_run: an unreadable schema is one warning, not a refusal", async () => {
+  const { value } = await notion(async () => dryRun(env, await prepareRequest(env, { method: "POST", path: `/v1/data_sources/${DS}/query`, body: { sorts: [{ property: "X" }] } })), { failReads: true });
+  assert.equal(value.dry_run, true);
+  assert.equal(value.warnings.length, 1);
+  assert.match(value.warnings[0], /^property names not checked/);
+});
+
+test("dry_run: a 5,000-character unknown name and 200 unknown names come back quickly, capped", async () => {
+  const long = "S".repeat(5000);
+  const started = Date.now();
+  const one = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query`, body: { sorts: [{ property: long }] } });
+  assert.equal(one.value.warnings.length, 2);
+  assert.doesNotMatch(one.value.warnings[0], /Closest/, "no suggestion for a name over 100 characters");
+  const many = await preview({
+    method: "POST",
+    path: `/v1/data_sources/${DS}/query`,
+    body: { filter: { or: Array.from({ length: 200 }, (_, i) => ({ property: `Statu${i}${"x".repeat(60)}`, status: { equals: "x" } })) } },
+  });
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+  assert.equal(many.value.warnings.length, 41, "40 warnings and a count");
+  assert.equal(many.value.warnings[40], "…and 161 more");
+  assert.deepEqual(writes(many.calls), []);
+});
+
+test("dry_run: past the warning budget no Closest is worked out", async () => {
+  const { value } = await preview({
+    method: "POST",
+    path: `/v1/data_sources/${DS}/query`,
+    body: { filter: { or: Array.from({ length: 45 }, () => ({ property: "Statuss", status: { equals: "x" } })) } },
+  });
+  assert.equal(value.warnings.length, 41);
+  assert.ok(value.warnings.slice(0, 40).every((w) => w.endsWith('Closest to "Statuss": Status.')));
+  assert.equal(value.warnings[40], "…and 6 more");
+});
+
+test("dry_run: filter_properties in the path's own query string is checked, merged with query", async () => {
+  const { value } = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query?filter_properties=Nmae`, query: { filter_properties: ["Due"] } });
+  assert.deepEqual(value.warnings, [
+    'query filter_properties: "Nmae" is not a property in this data source. Closest to "Nmae": Name.',
+    "Properties in this data source: Name, Status, Due.",
+  ]);
+  // A scalar replaces the path's value, as the sender does.
+  const replaced = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query?filter_properties=Nmae`, query: { filter_properties: "Name" } });
+  assert.deepEqual(replaced.value.warnings, []);
+});
+
+test("dry_run: a path the sender refuses makes no schema read and gives the sender's refusal", async () => {
+  const path = "https://example.com/v1/data_sources/x/query";
+  const args = { method: "POST", path, body: { filter: { property: "Statuss", status: { equals: "x" } } } };
+  let live;
+  const { calls } = await notion(async () => {
+    await assert.rejects(notionRequest(env, args), (e) => ((live = e.message), true));
+    await assert.rejects(
+      (async () => dryRun(env, await prepareRequest(env, args)))(),
+      (e) => e.message === live,
+    );
+  });
+  assert.equal(live, `Path must start with /v1/ (got "${path}")`);
+  assert.deepEqual(calls, []);
+});
+
+test("dry_run refuses a Notion link as the whole path with notionRequest's reason, sending nothing", async () => {
+  const hex = PAGE.replaceAll("-", "");
+  for (const [path, want] of [
+    [`https://app.notion.com/p/${hex}`, `That is a Notion link, not an API path. Read the page with GET /v1/pages/${PAGE}/markdown, or GET /v1/pages/${PAGE} for its properties. Nothing was sent.`],
+    [encodeURIComponent(`https://app.notion.com/p/${hex}`), `That is a Notion link, not an API path. Read the page with GET /v1/pages/${PAGE}/markdown, or GET /v1/pages/${PAGE} for its properties. Nothing was sent.`],
+    [`https://www.notion.so/Roadmap-${hex}#${BLOCK.replaceAll("-", "")}`, new RegExp(`GET /v1/blocks/${BLOCK}/children`)],
+  ]) {
+    const { calls } = await notion(async () => {
+      await assert.rejects(prepareRequest(env, { method: "GET", path }), (e) => (typeof want === "string" ? e.message === want : want.test(e.message)));
+      await assert.rejects(dryRun(env, { method: "GET", path }), (e) => (typeof want === "string" ? e.message === want : want.test(e.message)));
+    });
+    assert.deepEqual(calls, []);
+  }
 });
 
 test("expect_last_edited_time: matching and stale are both reported, neither throws", async () => {
