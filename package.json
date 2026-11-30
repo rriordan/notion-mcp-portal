@@ -1,6 +1,6 @@
 {
   "name": "notion-api-mcp",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "description": "Notion API MCP server on Cloudflare Workers, protected by Cloudflare Access and served through an MCP server portal",
   "license": "MIT",
   "private": true,
@@ -18,9 +18,9 @@
     "spec:check": "node scripts/spec-refresh.mjs --check"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
-    "@modelcontextprotocol/server": "2.3.1",
-    "agents": "0.31.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.34.1",
     "jose": "6.2.18",
     "zod": "4.6.7"
   },
