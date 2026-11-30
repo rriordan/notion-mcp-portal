@@ -1,8 +1,22 @@
 # Changelog
 
+## 1.15.0
+
+The MCP handler library moves to `agents` 0.34.1, with transport checks that pin how errors reach a client.
+
+### Changed
+
+- `agents` 0.31.0 to 0.34.1, with the MCP packages it pins exactly as peer dependencies: `@modelcontextprotocol/server` 2.3.1 to 2.4.0 and `@modelcontextprotocol/sdk` 1.32.1 to 1.32.2. The `createMcpHandler` code this Worker calls is byte-identical in both `agents` versions, and no source change was needed. The Worker bundle grows from 4,185.82 KiB (725.42 KiB gzip) to 4,247.84 KiB (741.00 KiB gzip).
+
+### Tests
+
+- `test/transport-e2e.mjs` (run by `npm run test:e2e`): a GET on `/mcp` is a 405 with a JSON-RPC `Method not allowed` error (`agents`' own handler answers it, so the SDK 2.4.0 `Allow: POST` header doesn't reach clients); a failing Notion call is a tool result with `isError` and Notion's message, with no stack trace; an unknown tool is refused and the server keeps answering.
+
 ## 1.14.0
 
 Errors name the right property, a Notion link pasted as the whole path is caught, inline code keeps its backticks, and the release notes catch up.
+
+Deployed 2026-11-30 as version `9cca7a82-da6b-402a-bcc1-50b9b6c10549`; previous version (1.13.0) `275cab45-44c7-433f-8446-392d41a1522c`.
 
 ### Added
 
