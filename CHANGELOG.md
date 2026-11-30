@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.13.0
+
+Notion links in more places, dry-run previews, and a hint for JSON sent as a string.
+
+### Added
+
+- A 400 error points out a JSON object or list sent as a string, and says to pass it as an object.
+
 ## 1.12.0
 
 Stringified body parts are unwrapped, a pasted Notion link works where an id goes, and `governance_bundle`'s fan-out and Preferences paging are bounded.

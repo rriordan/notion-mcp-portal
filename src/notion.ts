@@ -411,6 +411,7 @@ async function send(
           errorTag(res.status, err?.code, retryAdvice(res.headers.get("Retry-After"), text), idempotent) +
           hint +
           (res.status === 400 ? betaHint(err?.message, opts.betas) : "") +
+          (res.status === 400 && err?.code === "validation_error" && !opts.rawBody ? jsonStringHint(opts.body) : "") +
           (res.status === 400 && err?.code === "validation_error" ? schemaHint(opts.method, url.pathname) : ""),
       ),
       { status: res.status },
@@ -425,6 +426,50 @@ async function send(
 function schemaHint(method: string, path: string): string {
   const id = findOperation(method, path);
   return id ? ` For this endpoint's parameters and body schema, call notion_find_endpoints with operation_id=${id}.` : "";
+}
+
+/** Keys whose string values are free text (markdown, rich-text content), never a stringified object. */
+const FREE_TEXT_KEYS = new Set(["content", "text", "markdown", "plain_text"]);
+const MAX_JSON_HINTS = 3;
+
+/**
+ * parseBody unwraps JSON strings only at a few known keys (src/body.ts), because Notion takes
+ * JSON-looking plain strings elsewhere. When Notion then rejects the body, point out up to three
+ * strings that parse to an object or list, so the caller can resend them as real JSON. The body
+ * sent is never changed here. Strings under `metadata` and free-text values are skipped.
+ */
+export function jsonStringHint(body: unknown): string {
+  const found: string[] = [];
+  const walk = (value: unknown, path: string, key: string | undefined): void => {
+    if (found.length >= MAX_JSON_HINTS) return;
+    if (typeof value === "string") {
+      if (key !== undefined && FREE_TEXT_KEYS.has(key)) return;
+      const t = value.trim();
+      if (!t.startsWith("{") && !t.startsWith("[")) return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(t);
+      } catch {
+        return;
+      }
+      if (parsed !== null && typeof parsed === "object") {
+        found.push(`${path} is a JSON ${Array.isArray(parsed) ? "list" : "object"} written as a string; pass it as ${Array.isArray(parsed) ? "a list" : "an object"}, not a string.`);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, i) => walk(item, `${path}[${i}]`, key));
+      return;
+    }
+    if (value !== null && typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) {
+        if (k === "metadata") continue;
+        walk(v, `${path}.${k}`, k);
+      }
+    }
+  };
+  if (body !== null && typeof body === "object") walk(body, "body", undefined);
+  return found.map((h) => ` ${h}`).join("");
 }
 
 const DATABASE_NOT_PAGE =/Provided ID ([0-9a-f-]{32,36}) is a database, not a page/i;
