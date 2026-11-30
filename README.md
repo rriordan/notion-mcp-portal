@@ -187,6 +187,12 @@ Two things that cost a step in practice:
 - GitHub deletes a PR's branch when it merges, so run `git fetch --prune` before listing "stale" remote branches.
 - When logging `wrangler tail --format json` through `jq` into a file, use `jq --unbuffered`; otherwise the file stays empty until the buffer fills.
 
+## When clients see a change
+
+Merging to `main` changes nothing that clients use. The Worker serves whatever was last deployed with `wrangler deploy`, and the release notes name that version.
+
+After a deploy, a change inside an existing tool (an error hint, a new default) applies to the next call. A new tool, a new argument or a changed description reaches a new client session at once, but a session that is already open may keep its tool list until it reconnects: the server lets clients cache `tools/list` and `server/discover` for 5 minutes, and a client may keep its own copy longer.
+
 ## License
 
 MIT. `src/notion-openapi.json` is generated from Notion's published OpenAPI spec; its frozen operations come from [makenotion/notion-mcp-server](https://github.com/makenotion/notion-mcp-server) (MIT). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

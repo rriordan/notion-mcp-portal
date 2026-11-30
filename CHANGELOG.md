@@ -1,8 +1,23 @@
 # Changelog
 
+## 1.14.0
+
+Dependency and release-notes upkeep.
+
+### Changed
+
+- `jose` 6.2.13 to 6.2.18 (patch releases). `@modelcontextprotocol/server` and `@modelcontextprotocol/sdk` stay at 2.3.1 and 1.32.1: `agents` 0.31.0 pins both exactly as peer dependencies, so they move with the `agents` upgrade.
+
+### Docs
+
+- Deploy lines for 1.7.0, 1.8.0, 1.9.0, 1.10.0 and 1.13.0, which were missing.
+- README: when clients see a change after a merge or a deploy.
+
 ## 1.13.0
 
 Notion links in more places, dry-run previews, and a hint for JSON sent as a string.
+
+Deployed 2026-11-30 as version `275cab45-44c7-433f-8446-392d41a1522c`; previous version (1.12.0) `0bdc31ee-a1b0-4473-890c-fbd3e629cb18`.
 
 ### Added
 
@@ -86,6 +101,8 @@ Deployed 2026-11-29 as version `3909056c-956f-4916-aedd-f18e6b0efa1c`; previous 
 
 The endpoint spec is now built from Notion's published OpenAPI spec, with a drift check.
 
+Deployed 2026-11-29 as version `749e4848-ad43-4916-895c-b21766f23167`; previous version (1.9.0) `affb67f3-b6e5-4b06-9b9b-b59e1cbfe514`.
+
 ### Added
 
 - **Imported endpoints** in `notion_find_endpoints`, such as views, file uploads, meeting notes,
@@ -119,6 +136,8 @@ The endpoint spec is now built from Notion's published OpenAPI spec, with a drif
 
 Reads survive more transient Notion failures, and a rejected request body points at its schema.
 
+Deployed 2026-11-29 as version `affb67f3-b6e5-4b06-9b9b-b59e1cbfe514`, together with 1.8.0; previous version (1.7.0) `2737b97c-ab9b-4d71-b65e-7b20932220f0`.
+
 ### Added
 
 - **400 schema hint**: a `validation_error` now ends with "For this endpoint's parameters and body
@@ -146,6 +165,8 @@ Reads survive more transient Notion failures, and a rejected request body points
 
 Tool metadata: display titles, read-only hints, and 2026-07-28 cache hints for the tool list.
 
+Not deployed on its own; it went live with 1.9.0.
+
 ### Added
 
 - **Tool titles**: `notion_find_endpoints` is "Find Notion endpoints", `notion_request` "Call the
@@ -161,6 +182,8 @@ Tool metadata: display titles, read-only hints, and 2026-07-28 cache hints for t
 ## 1.7.0
 
 Smaller row-query replies: queries default to `format: "values"`, and compact output leaves out signed file links.
+
+Deployed 2026-11-28 as version `2737b97c-ab9b-4d71-b65e-7b20932220f0`; previous version (1.6.0) `7810c8b3-fe3c-42f0-9b3c-8539025ce79f`.
 
 ### Security
 
