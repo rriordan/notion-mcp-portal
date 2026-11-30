@@ -149,7 +149,7 @@ test("a title with a code span keeps it as backticks in values format", () => {
 test("values rich text: code, code with a backtick, plain text, and a linked code span", () => {
   assert.equal(propertyValue({ type: "rich_text", rich_text: [span("npm test", true)] }), "`npm test`");
   assert.equal(propertyValue({ type: "rich_text", rich_text: [span("a`b", true)] }), "`` a`b ``");
-  assert.equal(propertyValue({ type: "rich_text", rich_text: [span("plain"), span("x", true), span("y", true)] }), "plain`x``y`");
+  assert.equal(propertyValue({ type: "rich_text", rich_text: [span("plain"), span("x", true), span("y", true)] }), "plain`xy`");
   // values leaves links out, as before; only the code span survives.
   assert.equal(propertyValue({ type: "rich_text", rich_text: [span("x.ts", true, "https://x.y")] }), "`x.ts`");
 });

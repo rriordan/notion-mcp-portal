@@ -22,26 +22,57 @@ function isRichText(v: unknown): v is Obj[] {
   return Array.isArray(v) && v.length > 0 && v.every((x) => isObj(x) && typeof x.plain_text === "string" && "type" in x);
 }
 
-/** Wrap text as a Markdown code span; a fence longer than any backtick run inside, CommonMark-style. */
+/**
+ * Wrap text as a Markdown code span, CommonMark-style: a fence longer than any backtick run inside,
+ * and a space of padding when the text has backticks, starts or ends with one, or starts and ends
+ * with a space (the renderer strips one padding space from each end, not the text's own).
+ */
 function codeSpan(text: string): string {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-  if (longest === 0) return `\`${text}\``;
   const fence = "`".repeat(longest + 1);
-  return `${fence} ${text} ${fence}`;
+  const pad = longest > 0 || (text.startsWith(" ") && text.endsWith(" ") && text.trim() !== "");
+  return pad ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
+/** A text span marked code (equations and mentions keep their plain text even when marked). */
+function isCode(x: Obj): boolean {
+  return x.type === "text" && isObj(x.annotations) && x.annotations.code === true;
 }
 
 /**
- * One rich-text span as text: a text span marked code becomes `text` (other annotations are
- * dropped). Equations and mentions keep their plain text. Links are added by the caller.
+ * Rich-text spans as text: a text span marked code becomes `text` (other annotations are dropped).
+ * Adjacent code spans with the same link are joined into one code span, since two fences that touch
+ * would read as one. With `links`, a linked span is [text](url); without, links are left out.
  */
-export function spanText(x: Obj): string {
-  const text = typeof x.plain_text === "string" ? x.plain_text : "";
-  const code = x.type === "text" && isObj(x.annotations) && x.annotations.code === true;
-  return code && text !== "" ? codeSpan(text) : text;
+export function spansToText(items: Obj[], links: boolean): string {
+  let out = "";
+  let code: { text: string; href: string | undefined } | undefined;
+  const flush = () => {
+    if (!code) return;
+    const c = codeSpan(code.text);
+    out += code.href !== undefined ? `[${c}](${code.href})` : c;
+    code = undefined;
+  };
+  for (const x of items) {
+    const text = typeof x.plain_text === "string" ? x.plain_text : "";
+    const href = links && typeof x.href === "string" ? x.href : undefined;
+    if (isCode(x) && text !== "") {
+      if (code && code.href === href) code.text += text;
+      else {
+        flush();
+        code = { text, href };
+      }
+      continue;
+    }
+    flush();
+    out += href !== undefined ? `[${text}](${href})` : text;
+  }
+  flush();
+  return out;
 }
 
 function richTextToString(items: Obj[]): string {
-  return items.map((x) => (typeof x.href === "string" ? `[${spanText(x)}](${x.href})` : spanText(x))).join("");
+  return spansToText(items, true);
 }
 
 function isOption(v: Obj): boolean {

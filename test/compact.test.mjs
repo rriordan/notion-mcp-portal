@@ -82,8 +82,17 @@ test("plain text is unchanged", () => {
   assert.equal(rt(richText("just words")), "just words");
 });
 
-test("mixed plain and code spans keep their order, and adjacent code spans stay separate", () => {
-  assert.equal(rt(richText("Run "), code("a"), code("b"), richText(" now")), "Run `a``b` now");
+test("mixed plain and code spans keep their order, and adjacent code spans join into one", () => {
+  assert.equal(rt(richText("Run "), code("a"), code("b"), richText(" now")), "Run `ab` now");
+  assert.equal(rt(code("a", "https://x.y"), code("b", "https://x.y")), "[`ab`](https://x.y)");
+  assert.equal(rt(code("a", "https://x.y"), code("b", "https://z.y")), "[`a`](https://x.y)[`b`](https://z.y)");
+  assert.equal(rt(code("a"), code("b", "https://x.y")), "`a`[`b`](https://x.y)");
+});
+
+test("a code span that starts and ends with a space keeps both spaces", () => {
+  assert.equal(rt(code(" x ")), "`  x  `");
+  assert.equal(rt(code("  ")), "`  `");
+  assert.equal(rt(code(" x")), "` x`");
 });
 
 test("a code span containing a backtick gets a longer fence with spaces", () => {

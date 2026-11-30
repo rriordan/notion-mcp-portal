@@ -4,13 +4,13 @@
  * are left out; formulas and rollups become their computed value. Anything that isn't a page
  * goes through compactNotion unchanged, so non-row responses still read normally.
  */
-import { compactNotion, spanText } from "./compact.ts";
+import { compactNotion, spansToText } from "./compact.ts";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // Values keep inline code as `text` but, as before, leave links out.
-const plain = (rt: unknown): string => (Array.isArray(rt) ? rt.map((x) => (isObj(x) ? spanText(x) : "")).join("") : "");
+const plain = (rt: unknown): string => (Array.isArray(rt) ? spansToText(rt.filter(isObj), false) : "");
 
 const ids = (arr: unknown): unknown[] => (Array.isArray(arr) ? arr.map((x) => (isObj(x) ? (x.id ?? x.name) : x)) : []);
 
