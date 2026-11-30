@@ -411,6 +411,7 @@ async function send(
           errorTag(res.status, err?.code, retryAdvice(res.headers.get("Retry-After"), text), idempotent) +
           hint +
           (res.status === 400 ? betaHint(err?.message, opts.betas) : "") +
+          (res.status === 400 && err?.code === "validation_error" && !opts.rawBody && opts.method !== "GET" ? jsonStringHint(opts.body, err?.message) : "") +
           (res.status === 400 && err?.code === "validation_error" ? schemaHint(opts.method, url.pathname) : ""),
       ),
       { status: res.status },
@@ -425,6 +426,56 @@ async function send(
 function schemaHint(method: string, path: string): string {
   const id = findOperation(method, path);
   return id ? ` For this endpoint's parameters and body schema, call notion_find_endpoints with operation_id=${id}.` : "";
+}
+
+/** Keys whose string values are free text (markdown, rich-text content), never a stringified object. */
+const FREE_TEXT_KEYS = new Set(["content", "markdown", "plain_text"]);
+/** Filter operands: their strings are compared as they are, so a JSON-looking one is a valid value. */
+const FILTER_OPERAND_KEYS = new Set(["equals", "does_not_equal", "contains", "does_not_contain", "starts_with", "ends_with"]);
+const MAX_JSON_HINTS = 3;
+
+/**
+ * parseBody unwraps JSON strings only at a few known keys (src/body.ts), because Notion takes
+ * JSON-looking plain strings elsewhere. When Notion then rejects the body, point out up to three
+ * strings that parse to an object or list, so the caller can resend them as real JSON. The body
+ * sent is never changed here. Skipped: strings under `metadata`, free-text values, filter operands,
+ * and a `text` string unless it parses to a rich-text `{ content }` object. When Notion's message
+ * names body paths, only strings at those paths (or under them) are pointed out.
+ */
+export function jsonStringHint(body: unknown, message?: string): string {
+  const named = message?.match(/body(?:\.[A-Za-z0-9_$-]+|\[\d+\])+/g) ?? [];
+  const found: string[] = [];
+  const walk = (value: unknown, path: string, key: string | undefined): void => {
+    if (found.length >= MAX_JSON_HINTS) return;
+    if (typeof value === "string") {
+      if (key !== undefined && (FREE_TEXT_KEYS.has(key) || FILTER_OPERAND_KEYS.has(key))) return;
+      const t = value.trim();
+      if (!t.startsWith("{") && !t.startsWith("[")) return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(t);
+      } catch {
+        return;
+      }
+      if (parsed === null || typeof parsed !== "object") return;
+      if (key === "text" && (Array.isArray(parsed) || !("content" in parsed))) return;
+      if (named.length && !named.some((n) => path === n || path.startsWith(`${n}.`) || path.startsWith(`${n}[`))) return;
+      found.push(`${path} is a JSON ${Array.isArray(parsed) ? "list" : "object"} written as a string; if Notion expects ${Array.isArray(parsed) ? "a list" : "an object"} there, pass it as one, not as a string.`);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, i) => walk(item, `${path}[${i}]`, key));
+      return;
+    }
+    if (value !== null && typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) {
+        if (k === "metadata") continue;
+        walk(v, `${path}.${k}`, k);
+      }
+    }
+  };
+  if (body !== null && typeof body === "object") walk(body, "body", undefined);
+  return found.map((h) => ` ${h}`).join("");
 }
 
 const DATABASE_NOT_PAGE =/Provided ID ([0-9a-f-]{32,36}) is a database, not a page/i;
