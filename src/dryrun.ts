@@ -7,12 +7,14 @@
  * `dryRun` previews a prepared request without sending it: the endpoint it matches, warnings
  * from a light check against the bundled spec, and, for an edit or delete, one GET of the target.
  * A dry run never sends anything but that GET (and, in preparation, the read that turns a database
- * link into its data source): no write, no requestWithRecovery, no retry of a
+ * link into its data source; and, for a query or page create that names properties, the cached
+ * schema read of its data source, for unknown-name warnings): no write, no requestWithRecovery, no retry of a
  * write, and so no schema-cache clear or schemaGen bump (only a non-GET does those).
  */
 import { hoistFilterProperties, parseBody } from "./body.ts";
-import { type DataSourceSlot, normaliseIds, resolveDataSourceLinks } from "./ids.ts";
-import { type Env, type NotionRequest, notionRequest, spec } from "./notion.ts";
+import { type DataSourceSlot, linkPathRefusal, normaliseIds, resolveDataSourceLinks } from "./ids.ts";
+import { dataSourceOfCall, type Env, type NotionRequest, notionRequest, readDataSourceSchema, spec } from "./notion.ts";
+import { closestText, isKnown, listNames, type PropertySet, propertySet } from "./props.ts";
 import { findOperation, type Op, OPS } from "./ops.ts";
 import { guardedPageId, guardMatches } from "./recover.ts";
 import { isReplayable } from "./shape.ts";
@@ -40,10 +42,70 @@ export interface ToolRequest {
  */
 export async function prepareRequest(env: Env, args: ToolRequest): Promise<ToolRequest> {
   const { method, path, query, body, betas } = args;
+  // A Notion link as the whole path is refused before anything (an encoded one would become a bare id).
+  refuseLinkPath(path);
   // Pasted Notion links become ids first: the path is classified and cached by what is sent.
   const slots: DataSourceSlot[] = [];
   const linked = normaliseIds(hoistFilterProperties({ method, path, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }), slots);
   return resolveDataSourceLinks(env, linked, slots);
+}
+
+/** Throws notionRequest's refusal when the whole path is a Notion link. */
+function refuseLinkPath(path: string): void {
+  if (path.startsWith("/v1/")) return;
+  const refusal = linkPathRefusal(path);
+  if (refusal) throw new Error(refusal);
+}
+
+// ---------------------------------------------------------------------------
+// Property names (warnings only; one cached schema read, only when the data source is known)
+// ---------------------------------------------------------------------------
+/** Every `property` in a filter, through and/or at any depth, with where it sits. */
+function filterProperties(filter: unknown, at: string, out: [string, string][], depth = 0): void {
+  if (!isObj(filter) || depth > 20) return;
+  if (typeof filter.property === "string") out.push([at, filter.property]);
+  for (const key of ["and", "or"]) {
+    list(filter[key]).forEach((f, i) => filterProperties(f, `${at}.${key}[${i}]`, out, depth + 1));
+  }
+}
+
+/** The property names a query or a page create names: [where, name]. */
+function namedProperties(req: ToolRequest, path: string): [string, string][] {
+  const out: [string, string][] = [];
+  const body = isObj(req.body) ? req.body : {};
+  if (req.method === "POST" && path === "/v1/pages") {
+    if (isObj(body.properties)) for (const k of Object.keys(body.properties)) out.push(["body.properties", k]);
+    return out;
+  }
+  filterProperties(body.filter, "filter", out);
+  list(body.sorts).forEach((s, i) => {
+    if (isObj(s) && typeof s.property === "string") out.push([`sorts[${i}]`, s.property]);
+  });
+  const fp = req.query?.filter_properties;
+  for (const v of Array.isArray(fp) ? fp : fp === undefined ? [] : [fp]) out.push(["query filter_properties", String(v)]);
+  return out;
+}
+
+async function propertyWarnings(env: Env, req: ToolRequest, path: string): Promise<string[]> {
+  const isQuery = req.method === "POST" && /^\/v1\/(data_sources|databases)\/[^/]+\/query$/.test(path);
+  if (!isQuery && !(req.method === "POST" && path === "/v1/pages")) return [];
+  const named = namedProperties(req, path);
+  if (!named.length) return [];
+  let set: PropertySet | undefined;
+  try {
+    const ds = await dataSourceOfCall(env, req.method, path, req.body);
+    if (!ds) return [];
+    set = propertySet(await readDataSourceSchema(env, ds));
+  } catch (e) {
+    return [`property names not checked: the data source schema couldn't be read: ${message(e).slice(0, 200)}`];
+  }
+  if (!set) return [];
+  const warnings: string[] = [];
+  for (const [where, name] of named) {
+    if (!isKnown(set, name)) warnings.push(`${where}: "${name}" is not a property in this data source.${closestText(set.names, name)}`);
+  }
+  if (warnings.length) warnings.push(`Properties in this data source: ${listNames(set.names)}.`);
+  return warnings;
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +312,7 @@ const MAX_WARNINGS = 40;
  * one GET of its target. `expected` is the call's expect_last_edited_time, reported, never enforced.
  */
 export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap = MAX_TEXT): Promise<DryRunReply> {
+  refuseLinkPath(req.path);
   // The URL as the sender builds it: "..", "%2F" and a "?" in the path are read the same way here.
   const url = new URL(req.path, NOTION_ORIGIN);
   const path = url.pathname;
@@ -269,6 +332,7 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
   const read = isReplayable(req.method, path);
   const m = read ? null : TARGET.exec(path);
   if (!read) warnings.push(...destructiveWarnings(req, path));
+  warnings.push(...(await propertyWarnings(env, req, path)));
   if (m && (req.method === "PATCH" || req.method === "DELETE")) {
     try {
       // Live for databases and data sources too: their cached schema may be minutes old.

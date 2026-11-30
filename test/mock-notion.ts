@@ -130,7 +130,21 @@ const statusPage = (r: (typeof STATUS_ROWS)[number], i: number) => ({
   },
 });
 
-function statusQuery(body: { filter?: { status?: Record<string, unknown> } }, beta: string | null): Response {
+/** The mock-status data source's schema, for the unknown-property hint (test/hint-e2e.mjs). */
+const STATUS_SCHEMA = {
+  object: "data_source",
+  id: "mock-status",
+  properties: {
+    Name: { id: "title", name: "Name", type: "title" },
+    Status: { id: "s", name: "Status", type: "status" },
+  },
+};
+
+function statusQuery(body: { filter?: { property?: string; status?: Record<string, unknown> } }, beta: string | null): Response {
+  const property = body.filter?.property;
+  if (property !== undefined && !(property in STATUS_SCHEMA.properties)) {
+    return json({ object: "error", status: 400, code: "validation_error", message: `Could not find property with name or id: ${property}` }, 400);
+  }
   const status = body.filter?.status ?? {};
   const betaOn = (beta ?? "").split(",").includes(STATUS_BETA);
   if ("group_equals" in status && !betaOn) {
@@ -231,6 +245,10 @@ export async function mockFetch(input: RequestInfo | URL, init?: RequestInit): P
   if (method === "POST" && url.pathname === "/v1/data_sources/mock-status/query") {
     stats.notionCalls++;
     return statusQuery(JSON.parse(String(init?.body ?? "{}")), beta);
+  }
+  if (method === "GET" && url.pathname === "/v1/data_sources/mock-status") {
+    stats.notionCalls++;
+    return json(STATUS_SCHEMA);
   }
   if (beta !== null) {
     return json({ object: "error", status: 400, code: "validation_error", message: `mock: unexpected Notion-Beta header "${beta}"` }, 400);
