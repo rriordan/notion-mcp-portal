@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end checks (pagination, governance_bundle, betas, default formats, timeouts, tool metadata, create recovery, edit guard) against a mock Notion (no token, no network).
+# End-to-end checks (pagination, governance_bundle, betas, default formats, timeouts, tool metadata, create recovery, edit guard, dry run) against a mock Notion (no token, no network).
 # Starts the real Worker locally, walks a 250-row data source twice through MCP, stops the Worker.
 #   npm run test:e2e
 set -u

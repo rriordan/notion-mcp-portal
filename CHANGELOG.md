@@ -7,6 +7,7 @@ Notion links in more places, dry-run previews, and a hint for JSON sent as a str
 ### Added
 
 - Notion links also work in the query argument, in relation values and filters, in page and database mentions, and percent-encoded. A database link where a data source id goes resolves to the database's data source.
+- `dry_run` on `notion_request`: preview a call without sending it, with the endpoint, spec checks, the target and warnings.
 
 ## 1.12.0
 

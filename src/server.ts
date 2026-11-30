@@ -12,8 +12,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp";
 import { z } from "zod";
 import { BETA_FLAGS } from "./beta";
-import { hoistFilterProperties, parseBody } from "./body";
-import { type DataSourceSlot, normaliseIds, resolveDataSourceLinks } from "./ids";
+import { dryRun, prepareRequest } from "./dryrun";
 import { type Env, NOTION_NOTES, type Spec, gate, notionRequest, spec } from "./notion";
 import { OPS } from "./ops";
 import { fetchFitted, withPageSize } from "./paging";
@@ -134,15 +133,20 @@ function buildServer(env: Env): McpServer {
           .describe(
             "PATCH /v1/pages/{id} or /v1/pages/{id}/markdown only: send it only if the page's last_edited_time still matches this (ISO 8601). A check, not a lock; edits within the same minute can't be told apart",
           ),
+        dry_run: z
+          .boolean()
+          .optional()
+          .describe(
+            "Check a call without sending it. Returns the request as it would be sent (links turned into ids, JSON strings unwrapped), " +
+              "the endpoint's operation_id, and checks. Nothing in Notion changes.",
+          ),
       },
     },
-    timed("notion_request", async ({ method, path: given, query, body, format, offset, betas, expect_last_edited_time }) => {
+    timed("notion_request", async ({ method, path: given, query, body, format, offset, betas, expect_last_edited_time, dry_run }) => {
       try {
-        // Pasted Notion links become ids first: the path is classified and cached by what is sent.
-        const slots: DataSourceSlot[] = [];
-        const linked = normaliseIds(hoistFilterProperties({ method, path: given, query, body: parseBody(body), ...(betas?.length ? { betas } : {}) }), slots);
-        // A database link where a data source id goes becomes its data source, before anything keys on the path.
-        const normalised = await resolveDataSourceLinks(env, linked, slots);
+        const normalised = await prepareRequest(env, { method, path: given, query, body, betas });
+        // Before anything that sends: a dry run reads at most its target, and never writes.
+        if (dry_run) return text(await dryRun(env, normalised, expect_last_edited_time));
         const { path } = normalised;
         const replayable = isReplayable(method, path);
         const fmt = effectiveFormat(method, path, format);
