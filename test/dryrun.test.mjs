@@ -188,3 +188,40 @@ test("a database link where a data source id goes is previewed as its data sourc
   assert.equal(value.operation_id, "query-data-source");
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/databases/${DB}`]);
 });
+
+// --- review fixes -------------------------------------------------------------------------------
+
+test("the preview reads the URL as the sender does: '..' and a query in the path", async () => {
+  const { value, calls } = await notion(async () =>
+    dryRun(env, await prepareRequest(env, { method: "PATCH", path: `/v1/pages/other/../${PAGE}?bogus=1`, body: { properties: {} } })),
+  );
+  assert.equal(value.request.path, `/v1/pages/${PAGE}?bogus=1`);
+  assert.equal(value.target.id, PAGE);
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`GET /v1/pages/${PAGE}`]);
+  assert.ok(value.warnings.some((w) => w.includes('query parameter "bogus"')));
+});
+
+test("a GET's body is left out of the previewed request, with the warning kept", async () => {
+  const { value } = await notion(async () => dryRun(env, await prepareRequest(env, { method: "GET", path: `/v1/pages/${PAGE}`, body: { a: 1 } })));
+  assert.equal(value.request.body, undefined);
+  assert.ok(value.warnings.some((w) => /GET sends no body/.test(w)));
+});
+
+test("a multipart-only endpoint is flagged, with or without a body", async () => {
+  for (const body of [undefined, { file: "x" }]) {
+    const { value } = await notion(async () => dryRun(env, await prepareRequest(env, { method: "POST", path: "/v1/file_uploads/abc/send", body })));
+    assert.ok(value.warnings.some((w) => /multipart\/form-data/.test(w)), JSON.stringify(value.warnings));
+  }
+});
+
+test("an oversized preview stays whole JSON within the cap, with a note", async () => {
+  const query = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`bogus_parameter_${i}`, "x".repeat(40)]));
+  const { value } = await notion(async () =>
+    dryRun(env, await prepareRequest(env, { method: "POST", path: "/v1/pages", query, body: { children: Array.from({ length: 500 }, () => ({ paragraph: {} })) } }), undefined, 4000),
+  );
+  const text = JSON.stringify(value);
+  assert.ok(text.length <= 4000, `${text.length}`);
+  assert.equal(JSON.parse(text).dry_run, true);
+  assert.match(value.note, /summarised/);
+  assert.match(value.note, /request.query is summarised/);
+});

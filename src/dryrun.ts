@@ -105,12 +105,17 @@ function queryNames(op: Op): Set<string> {
  */
 const UNLISTED_BODY_KEYS = new Set(["update-a-block"]);
 
-function specWarnings(op: Op, req: ToolRequest): string[] {
+function specWarnings(op: Op, req: ToolRequest, pathParams: string[] = []): string[] {
   const warnings: string[] = [];
   const id = op.operationId ?? `${op.method} ${op.path}`;
   const known = queryNames(op);
-  for (const name of Object.keys(req.query ?? {})) {
-    if (req.query?.[name] !== undefined && !known.has(name)) warnings.push(`query parameter "${name}" is not listed for ${id}`);
+  for (const name of new Set([...Object.keys(req.query ?? {}).filter((n) => req.query?.[n] !== undefined), ...pathParams])) {
+    if (!known.has(name)) warnings.push(`query parameter "${name}" is not listed for ${id}`);
+  }
+  // An endpoint that takes only multipart data (file uploads) can't be called with a JSON body.
+  if (multipartOnly(op)) {
+    warnings.push(`${id} takes a multipart/form-data body, which notion_request can't send`);
+    return warnings;
   }
   const body = req.body;
   if (body === undefined) {
@@ -140,6 +145,15 @@ function specWarnings(op: Op, req: ToolRequest): string[] {
   }
   for (const k of shape.required) if (!(k in body)) warnings.push(`required body key "${k}" is missing`);
   return warnings;
+}
+
+/** Where notionRequest sends (src/notion.ts builds the URL the same way). */
+const NOTION_ORIGIN = "https://api.notion.com";
+
+function multipartOnly(op: Op): boolean {
+  const rb = deref(op.raw.requestBody);
+  const content = isObj(rb) && isObj(rb.content) ? rb.content : undefined;
+  return !!content && "multipart/form-data" in content && !("application/json" in content);
 }
 
 function requestSchema(op: Op): unknown {
@@ -236,20 +250,23 @@ const MAX_WARNINGS = 40;
  * one GET of its target. `expected` is the call's expect_last_edited_time, reported, never enforced.
  */
 export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap = MAX_TEXT): Promise<DryRunReply> {
-  const path = req.path.split("?")[0];
-  const opId = findOperation(req.method, req.path);
+  // The URL as the sender builds it: "..", "%2F" and a "?" in the path are read the same way here.
+  const url = new URL(req.path, NOTION_ORIGIN);
+  const path = url.pathname;
+  const pathParams = [...new Set(url.searchParams.keys())];
+  const opId = findOperation(req.method, path);
   const op = opId ? OPS.find((o) => o.operationId === opId && o.method === req.method) : undefined;
   const warnings: string[] = [];
   const checks: DryRunReply["checks"] = { endpoint: op ? "found" : "no such endpoint", spec: "not checked" };
   if (op) {
-    const found = specWarnings(op, req);
+    const found = specWarnings(op, req, pathParams);
     checks.spec = found.length ? `${found.length} warning(s)` : "clean";
     warnings.push(...found);
   }
 
   let target: Target | null = null;
   let current: Obj | undefined;
-  const read = isReplayable(req.method, req.path);
+  const read = isReplayable(req.method, path);
   const m = read ? null : TARGET.exec(path);
   if (!read) warnings.push(...destructiveWarnings(req, path));
   if (m && (req.method === "PATCH" || req.method === "DELETE")) {
@@ -268,7 +285,7 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
 
   if (expected !== undefined) {
     try {
-      guardedPageId(req, expected);
+      guardedPageId({ method: req.method, path }, expected);
       if (!current) checks.edit_guard = "unknown: the page couldn't be read";
       else if (guardMatches(current.last_edited_time, expected)) checks.edit_guard = "would pass";
       else {
@@ -286,9 +303,10 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
     sent: false,
     request: {
       method: req.method,
-      path: req.path,
+      path: path + url.search,
       ...(req.query !== undefined ? { query: req.query } : {}),
-      ...(req.body !== undefined ? { body: req.body } : {}),
+      // A GET is sent without its body (the warning above says so).
+      ...(req.body !== undefined && req.method !== "GET" ? { body: req.body } : {}),
       ...(req.betas?.length ? { betas: req.betas } : {}),
     },
     operation_id: opId ?? null,
@@ -296,10 +314,37 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
     checks,
     warnings: shown,
   };
-  if (JSON.stringify(reply).length > cap && req.body !== undefined) {
-    reply.request.body = summariseBody(req.body);
-    reply.note = "request.body is summarised to fit the reply; everything else is as it would be sent";
+  return fitReply(reply, cap);
+}
+
+/**
+ * The reply bounded to `cap` characters as whole JSON (a dry run has no offset to continue from):
+ * the body, then the query, then the target title are summarised, then warnings are dropped from
+ * the end, each step noted. target, checks and the request line always stay.
+ */
+function fitReply(reply: DryRunReply, cap: number): DryRunReply {
+  const fits = () => JSON.stringify(reply).length <= cap;
+  const notes: string[] = [];
+  if (!fits() && reply.request.body !== undefined) {
+    reply.request.body = summariseBody(reply.request.body);
+    notes.push("request.body is summarised");
   }
+  if (!fits() && reply.request.query !== undefined) {
+    reply.request.query = { summarised: true, keys: Object.keys(reply.request.query).join(", ").slice(0, 500) };
+    notes.push("request.query is summarised");
+  }
+  if (!fits() && reply.target?.title && reply.target.title.length > 200) {
+    reply.target.title = `${reply.target.title.slice(0, 200)}…`;
+    notes.push("target.title is shortened");
+  }
+  if (!fits()) {
+    reply.warnings = reply.warnings.map((w) => (w.length > 300 ? `${w.slice(0, 300)}…` : w));
+    const total = reply.warnings.length;
+    while (!fits() && reply.warnings.length > 1) reply.warnings = reply.warnings.slice(0, Math.floor(reply.warnings.length / 2));
+    if (reply.warnings.length < total) notes.push(`${total - reply.warnings.length} of ${total} warnings are left out`);
+  }
+  if (!fits()) reply.request.path = `${reply.request.path.slice(0, 500)}…`;
+  if (notes.length) reply.note = `${notes.join("; ")} to fit the reply; everything else is as it would be sent`;
   return reply;
 }
 
