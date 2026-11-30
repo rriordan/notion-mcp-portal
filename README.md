@@ -191,7 +191,7 @@ Two things that cost a step in practice:
 
 Merging to `main` changes nothing that clients use. The Worker serves whatever was last deployed with `wrangler deploy`, and the release notes name that version.
 
-After a deploy, a change inside an existing tool (an error hint, a new default) applies to the next call. A new tool, a new argument or a changed description reaches a new client session at once, but a session that is already open may keep its tool list until it reconnects: the server lets clients cache `tools/list` and `server/discover` for 5 minutes, and a client may keep its own copy longer.
+After a deploy, a change inside an existing tool (an error hint, a new default) applies to the next call. A new tool, a new argument or a changed description shows on the next uncached `tools/list` or `server/discover` request. The server lets clients cache both for 5 minutes, so a new session may still get the old list for up to 5 minutes, and a session that is already open may keep it until it refreshes or reconnects.
 
 ## License
 
