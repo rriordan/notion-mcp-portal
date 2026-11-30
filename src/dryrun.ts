@@ -98,8 +98,8 @@ function isPageWrite(method: string, path: string): boolean {
 }
 
 /**
- * Unknown-name warnings, led by the data source's property list (so a cut never drops it); past
- * `budget` of them no "Closest" is worked out (they'd be cut anyway). A page update is checked
+ * Unknown-name warnings, led by the data source's property list; past `budget` of them no "Closest"
+ * is worked out (they'd be cut anyway), except for the first, which a cut always keeps. A page update is checked
  * against `page`, the page dry_run has already read; without it (the read failed) it isn't checked.
  */
 async function propertyWarnings(env: Env, req: ToolRequest, url: URL, budget: number, page?: Obj): Promise<string[]> {
@@ -121,7 +121,8 @@ async function propertyWarnings(env: Env, req: ToolRequest, url: URL, budget: nu
   const warnings: string[] = [];
   for (const [where, name] of named) {
     if (isKnown(set, name)) continue;
-    const near = warnings.length + 1 < budget ? closestText(set.names, name) : "";
+    // The first unknown name always gets its "Closest", even past the budget (it is kept when cut).
+    const near = warnings.length < Math.max(1, budget - 1) ? closestText(set.names, name) : "";
     warnings.push(`${where}: "${name}" is not a property in this data source.${near}`);
   }
   if (warnings.length) warnings.unshift(`Properties in this data source: ${listNames(set.names)}.`);
@@ -365,7 +366,9 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
       unreadable = `the target couldn't be read: ${message(e).slice(0, 200)}`;
     }
   }
-  warnings.push(...(await propertyWarnings(env, req, url, MAX_WARNINGS - warnings.length, current)));
+  const propStart = warnings.length;
+  const propWarnings = await propertyWarnings(env, req, url, MAX_WARNINGS - warnings.length, current);
+  warnings.push(...propWarnings);
   if (unreadable) warnings.push(unreadable);
 
   if (expected !== undefined) {
@@ -382,7 +385,16 @@ export async function dryRun(env: Env, req: ToolRequest, expected?: string, cap 
     }
   }
 
-  const shown = warnings.length > MAX_WARNINGS ? [...warnings.slice(0, MAX_WARNINGS), `…and ${warnings.length - MAX_WARNINGS} more`] : warnings;
+  // Past MAX_WARNINGS, the property list and the first unknown name are kept whatever comes before
+  // them, so a dry run that found a misspelt property always says so; the rest keep their order.
+  let shown = warnings;
+  if (warnings.length > MAX_WARNINGS) {
+    const keep = new Set<number>();
+    for (let i = propStart; i < propStart + Math.min(2, propWarnings.length); i++) keep.add(i);
+    let room = MAX_WARNINGS - keep.size;
+    shown = warnings.filter((_, i) => keep.has(i) || room-- > 0);
+    shown.push(`…and ${warnings.length - shown.length} more`);
+  }
   const reply: DryRunReply = {
     dry_run: true,
     sent: false,

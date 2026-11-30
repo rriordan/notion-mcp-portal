@@ -289,6 +289,27 @@ test("unknown property: a create under a database with two data sources gets no 
   });
 });
 
+test("unknown property: a hint whose reads run past the budget leaves Notion's error as it was", async () => {
+  const fake = fakeNotion("Could not find property with name or id: Statuss");
+  // The page read answers (404) only after 200 ms; the hint budget is 50 ms.
+  const slow = async (url, init) =>
+    init.method === "GET" && new URL(url).pathname.startsWith("/v1/pages/")
+      ? new Promise((resolve) => setTimeout(() => resolve(new Response(JSON.stringify({ object: "error", code: "object_not_found", message: "no" }), { status: 404 })), 200))
+      : fake(url, init);
+  await withFetch(slow, async () => {
+    resetSchemaStateForTests(50);
+    const started = Date.now();
+    await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, UPDATE), (e) => {
+      assert.match(e.message, /Could not find property with name or id: Statuss/);
+      assert.doesNotMatch(e.message, /Properties in this data source/);
+      return true;
+    });
+    assert.ok(Date.now() - started < 180, `took ${Date.now() - started} ms`);
+    // Let the late read finish while the fake is still in place.
+    await new Promise((r) => setTimeout(r, 250));
+  });
+});
+
 // --- a Notion link as the whole path (1.14.0) ----------------------------------------------------
 const PAGE_HEX = "0b1f4c2a9d3e4a718f256c0d1e2f3a4b";
 const PAGE_ID = "0b1f4c2a-9d3e-4a71-8f25-6c0d1e2f3a4b";

@@ -164,10 +164,19 @@ let schemaSuspectUntil = 0;
  * clock can't leave later tests reading `suspect`. `schemaGen` is left alone: it is only compared
  * with itself within one request, so its absolute value can't leak between tests.
  */
-export function resetSchemaStateForTests(): void {
+export function resetSchemaStateForTests(hintBudget = HINT_BUDGET_MS): void {
   schemaCache.clear();
   schemaSuspectUntil = 0;
+  hintBudgetMs = hintBudget;
 }
+
+/**
+ * Most time a property hint may add to a 400 Notion has already returned (its page, database and
+ * schema reads each have their own timeout and retries). Past it the error goes back as it was;
+ * a read still running is ignored.
+ */
+export const HINT_BUDGET_MS = 5_000;
+let hintBudgetMs = HINT_BUDGET_MS;
 
 function schemaCacheKey(method: string, url: URL): string | null {
   return method === "GET" && !url.search && SCHEMA_PATH.test(url.pathname) ? url.pathname : null;
@@ -551,11 +560,23 @@ export const PAGE_UPDATE = /^\/v1\/pages\/([^/]+)$/;
  * id: X" and the like) gets the data source's property names and the closest one. The schema comes
  * through the schema cache; a cached schema that still has the rejected name is stale, so it is read
  * once more live, and if that one has it too no hint is given (it would recommend the rejected name).
- * If the schema can't be read, the error stays as it was.
+ * If the schema can't be read, or the reads take longer than HINT_BUDGET_MS, the error stays as it was.
  */
 async function propertyHint(env: Env, method: string, path: string, body: unknown, message: string | undefined): Promise<string> {
   const x = unknownPropertyIn(message);
   if (!x) return "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(""), hintBudgetMs);
+  });
+  try {
+    return await Promise.race([propertyHintFor(env, method, path, body, x), late]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function propertyHintFor(env: Env, method: string, path: string, body: unknown, x: string): Promise<string> {
   try {
     const ds = await dataSourceOfCall(env, method, path, body);
     if (!ds) return "";

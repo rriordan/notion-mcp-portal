@@ -279,6 +279,20 @@ test("dry_run: past the warning budget no Closest is worked out", async () => {
   assert.equal(value.warnings[40], "…and 6 more");
 });
 
+test("dry_run: past the warning budget the property list and the first unknown name are still shown", async () => {
+  const query = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`bogus_parameter_${i}`, "x"]));
+  const { value } = await preview({
+    method: "POST",
+    path: "/v1/pages",
+    query,
+    body: { parent: { data_source_id: DS }, properties: { Name: { title: [] }, Statuss: { status: { name: "x" } } } },
+  });
+  assert.equal(value.warnings.length, 41, "40 warnings and a count");
+  assert.ok(value.warnings.includes("Properties in this data source: Name, Status, Due."), value.warnings.join("\n"));
+  assert.ok(value.warnings.some((w) => /"Statuss" is not a property in this data source\.\s*Closest to "Statuss": Status\./.test(w)), value.warnings.join("\n"));
+  assert.match(value.warnings[40], /^…and \d+ more$/);
+});
+
 test("dry_run: filter_properties in the path's own query string is checked, merged with query", async () => {
   const { value } = await preview({ method: "POST", path: `/v1/data_sources/${DS}/query?filter_properties=Nmae`, query: { filter_properties: ["Due"] } });
   assert.deepEqual(value.warnings, [
