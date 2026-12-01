@@ -113,7 +113,8 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const UNKNOWN_PROPERTY = [
   /Could not find property with name or id:\s*(.+?)\s*$/i,
-  /filter_properties contains an invalid attribute:\s*(.+?)\s*$/i,
+  // Notion quotes the parameter name in backticks (seen live 2026-11-30); older wording had none.
+  /filter_properties`?\s+contains an invalid attribute:\s*(.+?)\s*$/i,
   new RegExp(`^\\s*(?:(?:${NOTION_PREFIXES.map(escapeRe).join("|")})\\s*)?(.+?) is not a property that exists`, "i"),
 ];
 

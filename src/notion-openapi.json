@@ -1732,17 +1732,17 @@
             "description": "Sort order for groups."
           },
           "range_start": {
-            "type": "integer",
+            "type": "number",
             "description": "Start of the range for number grouping buckets."
           },
           "range_end": {
-            "type": "integer",
+            "type": "number",
             "description": "End of the range for number grouping buckets."
           },
           "range_size": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Size of each bucket in number grouping."
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Size of each bucket in number grouping. Must be greater than 0."
           }
         },
         "required": [
@@ -3051,17 +3051,17 @@
             "description": "Whether to hide groups that have no items."
           },
           "range_start": {
-            "type": "integer",
+            "type": "number",
             "description": "Start of the range for number grouping buckets."
           },
           "range_end": {
-            "type": "integer",
+            "type": "number",
             "description": "End of the range for number grouping buckets."
           },
           "range_size": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Size of each bucket in number grouping."
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Size of each bucket in number grouping. Must be greater than 0."
           }
         },
         "required": [

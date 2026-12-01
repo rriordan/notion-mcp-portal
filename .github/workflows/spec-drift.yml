@@ -7,7 +7,10 @@ name: spec-drift
 
 on:
   schedule:
+    # Two runs a week: GitHub can delay or drop a scheduled run when it is busy (the first
+    # Monday run, 2026-11-30, never started), so a dropped run is caught within days.
     - cron: "17 14 * * 1" # Mondays 14:17 UTC
+    - cron: "43 9 * * 4" # Thursdays 09:43 UTC
   workflow_dispatch:
 
 permissions:
@@ -53,7 +56,14 @@ jobs:
           num=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
             --jq "map(select(.title == \"$title\")) | .[0].number // empty")
           if [ -n "$num" ]; then
-            gh issue comment "$num" --body-file body.md
+            # Comment only when the report differs from the issue's latest update, so a drift that
+            # stays the same doesn't get a new comment twice a week.
+            last=$(gh issue view "$num" --json body,comments --jq '(.comments | last | .body) // .body')
+            if LAST="$last" node -e 'const fs = require("fs"); process.exit(process.env.LAST.includes(fs.readFileSync("report.md", "utf8").trim()) ? 0 : 1)'; then
+              echo "Report unchanged since the last update on #$num; not commenting."
+            else
+              gh issue comment "$num" --body-file body.md
+            fi
           else
             gh issue create --title "$title" --body-file body.md
           fi

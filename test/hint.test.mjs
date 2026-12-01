@@ -132,6 +132,12 @@ for (const [form, message, call, closest] of [
     'Closest to "Tsk": Task.',
   ],
   [
+    "filter_properties invalid attribute, backticked (Notion's wording as of 2026-11-30)",
+    `The schema for the data source with the following ID is malformed: ${DS}. The provided \`filter_properties\` contains an invalid attribute: Tsk.`,
+    { method: "POST", path: `/v1/data_sources/${DS}/query`, query: { filter_properties: ["Status", "Tsk"] } },
+    'Closest to "Tsk": Task.',
+  ],
+  [
     "is not a property that exists",
     "Dew is not a property that exists.",
     { method: "POST", path: "/v1/pages", body: { parent: { data_source_id: DS }, properties: { Dew: { date: { start: "2026-12-01" } } } } },
@@ -390,6 +396,7 @@ test("unknown property: names holding '.' or ':' are kept whole; only known Noti
   assert.equal(unknownPropertyIn("Invalid property: Dew is not a property that exists."), "Dew");
   assert.equal(unknownPropertyIn("Could not find property with name or id: Statuss"), "Statuss");
   assert.equal(unknownPropertyIn("The provided filter_properties contains an invalid attribute: Tsk."), "Tsk.");
+  assert.equal(unknownPropertyIn("The provided `filter_properties` contains an invalid attribute: Tsk."), "Tsk.");
   const call = { method: "POST", path: "/v1/pages", body: { parent: { data_source_id: DS }, properties: { "Work: Statuss": { status: { name: "x" } } } } };
   await withFetch(schemaSequence("Work: Statuss is not a property that exists.", [withProps("Task", "Work: Status")], []), async () => {
     await assert.rejects(notionRequest({ NOTION_TOKEN: "t" }, call), (e) => e.message.includes('Closest to "Work: Statuss": Work: Status.'));

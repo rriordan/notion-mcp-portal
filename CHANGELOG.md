@@ -1,8 +1,31 @@
 # Changelog
 
+## 1.16.0
+
+The bundled Notion spec catches up with Notion's change to views, the `filter_properties` hint works with Notion's new error wording, and the post-deploy smoke test checks property hints.
+
+### Fixed
+
+- A misspelt name in a query's `filter_properties` gets the property hint again. Notion now writes the parameter name in backticks in that error, which the hint's pattern didn't allow, so since that change the error came back without the property list. The new smoke check found it.
+
+### Changed
+
+- `src/notion-openapi.json` rebuilt with `npm run spec:refresh` from Notion's published spec (drift report in issue #38). Only the view endpoints changed (`GET` and `PATCH /v1/views/{view_id}`, `POST /v1/views`): in a number grouping, `range_start` and `range_end` are numbers instead of integers, and `range_size` is any number above 0 (it was an integer of at least 1). Requests pass through as before; `notion_find_endpoints` shows the new types.
+
+### Tests
+
+- `npm run smoke` checks property hints: a query with a misspelt name in `filter_properties` comes back with the data source's properties and the closest name, and a `dry_run` page update with a misspelt property warns the same way. Both are reads.
+- A unit test pins the decimal bucket fields in the view operations' lookup.
+
+### CI
+
+- The weekly spec drift check also runs on Thursdays (09:43 UTC), since GitHub can drop a scheduled run when it is busy; the first Monday run never started. A drift that hasn't changed since the issue's latest update no longer gets another comment.
+
 ## 1.15.0
 
 Property hints reach page updates, and the MCP handler library moves to `agents` 0.34.1, with transport checks that pin how errors reach a client.
+
+Deployed 2026-11-30 as version `dfcd0cfe-c374-42cb-bdc8-0624dd454e51`; previous version (1.14.0) `9cca7a82-da6b-402a-bcc1-50b9b6c10549`.
 
 ### Added
 

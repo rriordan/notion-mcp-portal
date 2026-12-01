@@ -5,8 +5,8 @@
 // SMOKE_SCOPE=<a Preferences Scope option> (also checks governance_bundle with that scope),
 // SMOKE_EXPECT_BUNDLE=1 (fail if governance_bundle isn't listed, e.g. GOVERNANCE_README_ID was not set).
 //
-// Every Notion call is a GET or a query POST. The one write-shaped call (POST with an offset)
-// must be refused by the server before it reaches Notion. Needs a server with a real NOTION_TOKEN.
+// Every Notion call is a GET or a query POST. The write-shaped calls never reach Notion as writes:
+// a POST with an offset is refused by the server, and a dry_run page update only reads the page. Needs a server with a real NOTION_TOKEN.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
@@ -96,6 +96,21 @@ if (!big.r.isError && big.json?.page_size_reduced_to) {
   check("short raw list has a cursor whenever has_more", !big.json?.has_more || !!big.json?.next_cursor, `${big.t.length} chars`);
 } else {
   check("long raw list request succeeded", false, big.t.slice(0, 120));
+}
+
+// Property-name hints: a misspelt name gets the data source's properties and the closest name.
+// Both calls are reads: a query whose filter_properties Notion rejects, and a dry_run page update.
+const names = Object.keys(row?.props ?? {});
+const realName = names.find((n) => n.length >= 4 && !names.includes(n.slice(0, -1)));
+if (realName) {
+  const misspelt = realName.slice(0, -1);
+  const hinted = (t) => t.includes("Properties in this data source:") && t.includes(`Closest to "${misspelt}"`);
+  const fp = await req({ method: "POST", path: q.path, body: { page_size: 1 }, query: { filter_properties: [misspelt] } });
+  check("misspelt filter_properties gets the property hint", fp.r.isError === true && hinted(fp.t), fp.t.slice(-160));
+  const dr = await req({ method: "PATCH", path: `/v1/pages/${row.id}`, body: { properties: { [misspelt]: {} } }, dry_run: true });
+  check("dry_run page update warns about a misspelt property", !dr.r.isError && hinted(dr.t), dr.t.slice(-160));
+} else {
+  check("property hint checks found a property name to misspell", false, "use a SMOKE_DATA_SOURCE_ID whose first row has a property name of 4+ characters");
 }
 
 const slice = await req({ method: "GET", path: "/v1/users/me", offset: 20 });
