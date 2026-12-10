@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { event, sign } from "./fixtures/changes.ts";
 
 const URL_ = process.env.SMOKE_MCP_URL ?? "http://127.0.0.1:8788/mcp";
-const HOOK = URL_.replace(/\/mcp$/, "/notion");
+const HOOK = URL_.replace(/\/mcp$/, "/notion/mock-path-secret");
 let failed = 0;
 const check = (name, ok, detail = "") => {
   if (!ok) failed++;
@@ -36,7 +36,7 @@ const tools = (await mcp.listTools()).tools.map((t) => t.name);
 check("workspace_changes listed", tools.includes("workspace_changes"), tools.join(", "));
 
 // Robert's confirm step is one SQL line; the mock exposes the same statement for this test.
-check("token confirmed (test route)", (await fetch(HOOK.replace(/\/notion$/, "/__confirm"), { method: "POST", body: TOKEN })).status === 200);
+check("token confirmed (test route)", (await fetch(URL_.replace(/\/mcp$/, "/__confirm"), { method: "POST", body: TOKEN })).status === 200);
 
 check("signed event stored", (await signed(e1, TOKEN)) === 200);
 check("redelivery accepted", (await signed(e1, TOKEN)) === 200);
@@ -45,7 +45,10 @@ check("loose page event stored", (await signed(event("evt-3", "page.created", LO
 check("unsigned event refused", (await hook(JSON.stringify(event("evt-4", "page.created", LOOSE, "page", at(5))))) === 401);
 check("wrong key refused", (await signed(event("evt-5", "page.created", LOOSE, "page", at(5)), "wrong")) === 401);
 check("second verification post refused once confirmed", (await hook(JSON.stringify({ verification_token: "late" }))) === 401);
-check("wrong path 404", (await fetch(HOOK + "x", { method: "POST", body: "{}" })).status === 404);
+check("wrong secret path 404", (await fetch(HOOK + "x", { method: "POST", body: "{}" })).status === 404);
+check("bare /notion 404", (await fetch(URL_.replace(/\/mcp$/, "/notion"), { method: "POST", body: "{}" })).status === 404);
+// Real D1: one entity with two event types, the types and until filters.
+check("second type on the row page stored", (await signed(event("evt-6", "page.properties_updated", ROW_PAGE, "page", at(15)), TOKEN)) === 200);
 
 const r = await mcp.callTool({ name: "workspace_changes", arguments: { since: at(60) } });
 const raw = r.content?.[0]?.text ?? "";
@@ -61,6 +64,9 @@ check("data source change mapped directly", byId[A]?.matched_by === "direct" && 
 check("row page change mapped through its parent", byId[ROW_PAGE]?.matched_by === "parent", JSON.stringify(byId[ROW_PAGE]));
 check("loose page unmapped", out?.unmapped?.count === 1 && out.unmapped.ids[0] === LOOSE, JSON.stringify(out?.unmapped));
 check("redelivery counted once", out?.counts?.["data_source.schema_updated"] === 1, JSON.stringify(out?.counts));
+check("GROUP_CONCAT DISTINCT on D1: both types, two events", JSON.stringify(byId[ROW_PAGE]?.types) === JSON.stringify(["page.content_updated", "page.properties_updated"]) && byId[ROW_PAGE]?.events === 2, JSON.stringify(byId[ROW_PAGE]));
+const narrow = JSON.parse((await mcp.callTool({ name: "workspace_changes", arguments: { since: at(60), until: at(17), types: ["page.content_updated"] } })).content[0].text);
+check("types and until filters on D1", JSON.stringify(narrow.counts) === JSON.stringify({ "page.content_updated": 1 }) && narrow.changes.length === 1, JSON.stringify(narrow.counts));
 const bad = await mcp.callTool({ name: "workspace_changes", arguments: { since: "yesterday" } });
 check("bad since is a tool error", bad.isError === true);
 

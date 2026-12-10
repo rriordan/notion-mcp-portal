@@ -62,6 +62,7 @@ test("past the entity cap: the newest are returned and pending names the older w
   assert.equal(out.unmapped.count, MAX_ENTITIES);
   assert.ok(out.errors.some((e) => /newest 100/.test(e.message)), JSON.stringify(out.errors));
   assert.deepEqual(out.pending, { since: "2026-12-01T00:00:00Z", until: new Date(NOW - MAX_ENTITIES * 60_000).toISOString() });
+  assert.ok(!out.pending || out.unchecked === undefined);
 });
 
 test("fitChanges trims the oldest changes into pending when the reply is too long", async () => {
@@ -81,4 +82,39 @@ test("usage log: counts only, no ids", async () => {
   const { out, calls } = await run(await seeded(), { since: "2026-12-10T00:00:00Z" });
   const u = changesUsage(out, out, calls.length);
   assert.deepEqual(u, { changes: 2, unmapped: 1, notion_requests: calls.length, truncated: false });
+});
+
+test("a tie at the entity cap moves every tied entity to pending, whole", async () => {
+  const store = memoryStore();
+  const T = new Date(NOW - 3_600_000).toISOString();
+  for (let i = 0; i < MAX_ENTITIES - 2; i++) {
+    const id = `${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`;
+    await store.insertEvent(ev(`n${i}`, "page.created", id, "data_source", new Date(NOW - (i + 1) * 1000).toISOString()));
+  }
+  for (let i = 0; i < 5; i++) await store.insertEvent(ev(`t${i}`, "page.created", `ffffff0${i}-0000-4000-8000-000000000000`, "data_source", T));
+  const { out } = await run(store, { since: "2026-12-01T00:00:00Z" });
+  assert.equal(out.unmapped.count, MAX_ENTITIES - 2);
+  assert.deepEqual(out.pending, { since: "2026-12-01T00:00:00Z", until: new Date(Date.parse(T) + 1).toISOString() });
+  const { out: rest } = await run(store, out.pending);
+  assert.equal(rest.unmapped.count, 5);
+});
+
+test("a failed map chunk marks its ids unchecked, not unmapped", async () => {
+  const store = await seeded();
+  const send = (r) => (r.method === "POST" ? Promise.reject(new Error("Notion API 503")) : impactSend(r));
+  const out = await buildChanges({ mapId: CFG.mapId }, store, { since: "2026-12-10T00:00:00Z" }, send, NOW);
+  assert.equal(out.unmapped.count, 0);
+  assert.equal(out.unchecked.count, 3);
+  assert.ok(out.errors.some((e) => /503/.test(e.message)));
+});
+
+test("window echoes normalised ISO times", async () => {
+  const { out } = await run(await seeded(), { since: "2026-12-10", until: "2026-12-10T11:30:00+00:00" });
+  assert.deepEqual(out.window, { since: "2026-12-10T00:00:00.000Z", until: "2026-12-10T11:30:00.000Z" });
+});
+
+test("fitChanges with no mapped changes doesn't crash", async () => {
+  const big = { errors: [], window: { since: "x" }, counts: {}, changes: [], unmapped: { count: 999, ids: Array.from({ length: 50 }, (_, i) => "x".repeat(200) + i) } };
+  const fitted = fitChanges(big, { since: "x" }, 2_000);
+  assert.ok(fitted);
 });

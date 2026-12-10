@@ -12,8 +12,11 @@ export function memoryStore(): ChangeStore & { events: ChangeEvent[]; tokenRows:
     async tokens() {
       return tokenRows.map(({ token, confirmed }) => ({ token, confirmed }));
     },
-    async addCandidate(token, at) {
-      if (!tokenRows.some((t) => t.token === token)) tokenRows.push({ token, confirmed: false, at });
+    async addCandidate(token, at, max) {
+      if (tokenRows.some((t) => t.token === token)) return true;
+      if (tokenRows.length >= max) return false;
+      tokenRows.push({ token, confirmed: false, at });
+      return true;
     },
     async confirm(token) {
       for (let i = tokenRows.length - 1; i >= 0; i--) if (tokenRows[i].token !== token) tokenRows.splice(i, 1);
@@ -39,7 +42,7 @@ export function memoryStore(): ChangeStore & { events: ChangeEvent[]; tokenRows:
         by.set(e.entity_id, g);
       }
       return [...by.values()]
-        .sort((a, b) => (a.last < b.last ? 1 : a.last > b.last ? -1 : 0))
+        .sort((a, b) => (a.last < b.last ? 1 : a.last > b.last ? -1 : a.entity_id < b.entity_id ? -1 : 1))
         .slice(0, q.limit)
         .map((g) => ({ ...g, types: [...g.types].sort() }));
     },

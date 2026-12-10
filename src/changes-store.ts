@@ -26,14 +26,15 @@ export interface EntityChange {
 }
 export interface ChangeStore {
   tokens(): Promise<{ token: string; confirmed: boolean }[]>;
-  addCandidate(token: string, at: string): Promise<void>;
+  /** Store a candidate unless `max` are already stored (one atomic statement). true when it is stored now or already was. */
+  addCandidate(token: string, at: string, max: number): Promise<boolean>;
   /** Keep only this token, marked confirmed. */
   confirm(token: string): Promise<void>;
   /** false when the event id was already stored (a redelivery). */
   insertEvent(e: ChangeEvent): Promise<boolean>;
   /** Delete events older than `before`; returns how many. */
   purge(before: string): Promise<number>;
-  /** Entities changed in the window, newest last change first. */
+  /** Entities changed in the window, newest last change first, ties by entity id. */
   entities(q: EntityQuery): Promise<EntityChange[]>;
   counts(q: Omit<EntityQuery, "limit">): Promise<Record<string, number>>;
 }
@@ -59,21 +60,39 @@ function where(q: Omit<EntityQuery, "limit">): [string, unknown[]] {
   return [parts.join(" AND "), args];
 }
 
+/** How long a confirmed token is reused from memory before D1 is read again. */
+const TOKEN_CACHE_MS = 60_000;
+/** One store per D1 binding per isolate, so the schema statements run once, not on every request. */
+const stores = new WeakMap<D1Database, ChangeStore>();
+
 export function d1Store(db: D1Database): ChangeStore {
+  const existing = stores.get(db);
+  if (existing) return existing;
   let ready: Promise<unknown> | undefined;
-  const init = () => (ready ??= db.batch(SCHEMA.map((s) => db.prepare(s))));
-  return {
+  const init = () => (ready ??= db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => ((ready = undefined), Promise.reject(e))));
+  let cached: { at: number; tokens: { token: string; confirmed: boolean }[] } | undefined;
+  const store: ChangeStore = {
     async tokens() {
+      if (cached && Date.now() - cached.at < TOKEN_CACHE_MS) return cached.tokens;
       await init();
       const { results } = await db.prepare("SELECT token, confirmed FROM hook_tokens ORDER BY confirmed DESC, received_at").all<{ token: string; confirmed: number }>();
-      return results.map((r) => ({ token: r.token, confirmed: r.confirmed === 1 }));
+      const tokens = results.map((r) => ({ token: r.token, confirmed: r.confirmed === 1 }));
+      // Only a confirmed token is cached: until then every setup call must see the current rows.
+      cached = tokens.some((t) => t.confirmed) ? { at: Date.now(), tokens } : undefined;
+      return tokens;
     },
-    async addCandidate(token, at) {
+    async addCandidate(token, at, max) {
       await init();
-      await db.prepare("INSERT OR IGNORE INTO hook_tokens (token, received_at) VALUES (?, ?)").bind(token, at).run();
+      await db
+        .prepare("INSERT OR IGNORE INTO hook_tokens (token, received_at) SELECT ?, ? WHERE (SELECT COUNT(*) FROM hook_tokens) < ?")
+        .bind(token, at, max)
+        .run();
+      const row = await db.prepare("SELECT 1 AS ok FROM hook_tokens WHERE token = ?").bind(token).first<{ ok: number }>();
+      return row !== null;
     },
     async confirm(token) {
       await init();
+      cached = undefined;
       await db.batch([
         db.prepare("DELETE FROM hook_tokens WHERE token <> ?").bind(token),
         db.prepare("UPDATE hook_tokens SET confirmed = 1 WHERE token = ?").bind(token),
@@ -98,7 +117,7 @@ export function d1Store(db: D1Database): ChangeStore {
       const { results } = await db
         .prepare(
           `SELECT entity_id, MIN(entity_type) AS entity_type, GROUP_CONCAT(DISTINCT type) AS types, MAX(ts) AS last, COUNT(*) AS events
-           FROM events WHERE ${w} GROUP BY entity_id ORDER BY last DESC LIMIT ?`,
+           FROM events WHERE ${w} GROUP BY entity_id ORDER BY last DESC, entity_id LIMIT ?`,
         )
         .bind(...args, q.limit)
         .all<{ entity_id: string; entity_type: string; types: string; last: string; events: number }>();
@@ -111,4 +130,6 @@ export function d1Store(db: D1Database): ChangeStore {
       return Object.fromEntries(results.map((r) => [r.type, r.n]));
     },
   };
+  stores.set(db, store);
+  return store;
 }

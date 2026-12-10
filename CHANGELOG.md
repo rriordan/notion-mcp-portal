@@ -6,7 +6,7 @@ Phase 2 of the Workspace watcher: a public webhook receiver and a read-only tool
 
 ### Added
 
-- `notion-hooks`, a second Worker (`src/hooks.ts`, `wrangler.hooks.example.jsonc`) that receives Notion integration webhooks on its own hostname. It answers `POST /notion` only and caps bodies at 64 KB. It keeps unsigned verification tokens as candidates for Robert to confirm, accepts only events signed with the confirmed token (constant-time HMAC check), and stores only event id, type, entity and time in D1, purged after 30 days by a daily cron.
+- `notion-hooks`, a second Worker (`src/hooks.ts`, `wrangler.hooks.example.jsonc`) that receives Notion integration webhooks on its own hostname. It answers `POST /notion/<HOOK_PATH_SECRET>` only (a Worker secret; none set means every request is 404), reads bodies as a stream capped at 64 KB, and checks the signature over the raw bytes before any D1 read. It keeps unsigned verification tokens as candidates for Robert to confirm, accepts only events signed with the confirmed token (constant-time HMAC check), and stores only event id, type, entity and time in D1, purged after 30 days by a daily cron.
 - `workspace_changes` (listed when the `CHANGES` D1 binding and the map id are set): changes since a time, matched to Workspace Map rows directly or through a page's parent, with unmapped ones counted. At most 100 entities, 5 map queries and 10 page reads per call; `pending` carries the older window. Its `tool_call` log line adds counts only.
 - `npm run check` also dry-runs the receiver's example config.
 

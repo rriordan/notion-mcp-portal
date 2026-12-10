@@ -2,7 +2,8 @@
  * workspace_changes: what changed in Notion since a time, from the events the notion-hooks
  * receiver stored, matched to Workspace Map rows. Read-only. One store read for the entities, at
  * most MAX_MAP_QUERIES map queries (MAP_CHUNK ids each), and for pages not on the map at most
- * MAX_PARENT_LOOKUPS page reads plus one more map query for their parents.
+ * MAX_PARENT_LOOKUPS page reads plus one more map query for their parents. Comment and block
+ * events name the comment or block, not its page, so they count as unmapped.
  */
 import type { ChangeStore } from "./changes-store.ts";
 import { MAX_IN_FLIGHT, limit } from "./governance.ts";
@@ -39,6 +40,8 @@ export interface Changes {
   counts: Record<string, number>;
   changes: Change[];
   unmapped: { count: number; ids: string[] };
+  /** Ids whose map lookup failed: neither mapped nor known to be unmapped (see errors). */
+  unchecked?: { count: number; ids: string[] };
   /** The older part of the window, as the arguments of the call that returns it. */
   pending?: ChangesInput;
 }
@@ -64,7 +67,7 @@ export async function buildChanges(
   const until = input.until ? iso("until", input.until) : undefined;
   const types = input.types?.length ? input.types : undefined;
   const errors: Changes["errors"] = [];
-  const window = { since: input.since, ...(input.until ? { until: input.until } : {}) };
+  const window = { since, ...(until ? { until } : {}) };
 
   const [entities, counts] = await Promise.all([
     store.entities({ since, until, types, limit: MAX_ENTITIES + 1 }),
@@ -72,45 +75,50 @@ export async function buildChanges(
   ]);
   let pending: ChangesInput | undefined;
   if (entities.length > MAX_ENTITIES) {
-    entities.length = MAX_ENTITIES;
-    const older = entities[MAX_ENTITIES - 1].last;
-    errors.push({ section: "changes", message: `More than ${MAX_ENTITIES} entities changed; this reply covers the newest ${MAX_ENTITIES}, and pending covers the rest` });
+    const { keep, until: older } = cutAt(entities, MAX_ENTITIES);
+    entities.length = keep;
+    errors.push({ section: "changes", message: `More than ${MAX_ENTITIES} entities changed; this reply covers the newest ${keep}, and pending covers the rest` });
     pending = { since: input.since, until: older, ...(types ? { types } : {}) };
   }
 
-  /** Map rows (MAP-n) whose Notion ID or Link holds each id, in either form. */
+  /**
+   * Map rows (MAP-n) whose Notion ID or Link holds each id, in either form: one query of up to 100
+   * rows per chunk of MAP_CHUNK ids, so a call makes at most MAX_MAP_QUERIES of them. Ids in a chunk
+   * whose query failed are returned as unchecked.
+   */
+  const unchecked = new Set<string>();
   const lookup = async (ids: string[]): Promise<Map<string, string[]>> => {
     const found = new Map<string, string[]>();
-    for (let i = 0; i < ids.length; i += MAP_CHUNK) {
-      const chunk = ids.slice(i, i + MAP_CHUNK);
-      try {
-        let cursor: string | undefined;
-        for (let pages = 0; pages < 5; pages++) {
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += MAP_CHUNK) chunks.push(ids.slice(i, i + MAP_CHUNK));
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        try {
           const page = (await request({
             method: "POST",
             path: `/v1/data_sources/${cfg.mapId}/query`,
             query: { filter_properties: ["ID", "Notion ID", "Link"] },
             noCache: true,
-            body: { page_size: 100, filter: mapLookupFilter(chunk), ...(cursor ? { start_cursor: cursor } : {}) },
+            body: { page_size: 100, filter: mapLookupFilter(chunk) },
           })) as Query;
           for (const row of page?.results ?? []) {
             const id = String(propertyValue(row.properties?.ID) ?? "");
             const hay = `${propertyValue(row.properties?.["Notion ID"]) ?? ""} ${propertyValue(row.properties?.Link) ?? ""}`.toLowerCase();
             for (const e of chunk) if (idForms(e).some((f) => hay.includes(f))) found.set(e, [...(found.get(e) ?? []), id]);
           }
-          cursor = page?.has_more && page.next_cursor ? page.next_cursor : undefined;
-          if (!cursor) break;
+          if (page?.has_more) errors.push({ section: "map", message: "A map lookup matched more than 100 rows; some map rows may be missing from this reply" });
+        } catch (e) {
+          for (const id of chunk) unchecked.add(id);
+          errors.push({ section: "map", message: `Map lookup failed for ${chunk.length} ids: ${message(e)}` });
         }
-      } catch (e) {
-        errors.push({ section: "map", message: `Map lookup failed: ${message(e)}` });
-      }
-    }
+      }),
+    );
     return found;
   };
 
   const direct = await lookup(entities.map((e) => e.entity_id));
   // Pages not on the map themselves: one read each finds the data source or database they live in.
-  const loose = entities.filter((e) => !direct.has(e.entity_id) && e.entity_type === "page");
+  const loose = entities.filter((e) => !direct.has(e.entity_id) && !unchecked.has(e.entity_id) && e.entity_type === "page");
   const parentOf = new Map<string, string[]>();
   await Promise.all(
     loose.slice(0, MAX_PARENT_LOOKUPS).map(async (e) => {
@@ -138,11 +146,27 @@ export async function buildChanges(
     const viaParent = [...new Set((parentOf.get(e.entity_id) ?? []).flatMap((p) => parents.get(p) ?? []))];
     if (rows?.length) changes.push({ ...base, map_rows: [...new Set(rows)], matched_by: "direct" });
     else if (viaParent.length) changes.push({ ...base, map_rows: viaParent, matched_by: "parent" });
-    else unmapped.push(e.entity_id);
+    else if (!unchecked.has(e.entity_id)) unmapped.push(e.entity_id);
   }
   const out: Changes = { errors, window, counts, changes, unmapped: { count: unmapped.length, ids: unmapped.slice(0, MAX_UNMAPPED_IDS) } };
+  const notChecked = entities.map((e) => e.entity_id).filter((id) => unchecked.has(id));
+  if (notChecked.length) out.unchecked = { count: notChecked.length, ids: notChecked.slice(0, MAX_UNMAPPED_IDS) };
   if (pending) out.pending = pending;
   return out;
+}
+
+/**
+ * Where to cut a newest-first list at `keep` so nothing falls between this reply and `pending`
+ * (whose `until` is exclusive). If the first item cut shares its last-change time with the last
+ * item kept, every item at that time moves to the next call and `until` is that time plus 1 ms.
+ * If every kept item shares it, the cut stays at `keep`, so a follow-up still makes progress.
+ */
+export function cutAt(list: { last: string }[], keep: number): { keep: number; until: string } {
+  const t = list[keep - 1].last;
+  if (list[keep]?.last !== t) return { keep, until: t };
+  let k = keep;
+  while (k > 0 && list[k - 1].last === t) k--;
+  return k > 0 ? { keep: k, until: new Date(Date.parse(t) + 1).toISOString() } : { keep, until: t };
 }
 
 /**
@@ -152,13 +176,16 @@ export async function buildChanges(
 export function fitChanges(c: Changes, input: ChangesInput, budget = MAX_TEXT): Changes {
   const size = (v: unknown) => JSON.stringify(v).length;
   if (size(c) <= budget) return c;
+  if (c.changes.length < 2) return c; // nothing to cut that would make progress
   const out: Changes = { ...c, errors: [...c.errors], changes: [...c.changes] };
   const SLACK = 400; // room for the errors entry and pending added below
   let total = size(out);
-  while (out.changes.length > 1 && total + SLACK > budget) total -= size(out.changes.pop()) + 1;
-  const kept = out.changes.length;
-  out.errors.push({ section: "changes", message: `returned the newest ${kept} of ${c.changes.length} mapped changes to stay under the reply cap; pending covers the rest` });
-  out.pending = { since: input.since, until: out.changes[kept - 1].last, ...(input.types?.length ? { types: input.types } : {}) };
+  let n = out.changes.length;
+  while (n > 1 && total + SLACK > budget) total -= size(out.changes[--n]) + 1;
+  const { keep, until } = cutAt(c.changes, n);
+  out.changes.length = keep;
+  out.errors.push({ section: "changes", message: `returned the newest ${keep} of ${c.changes.length} mapped changes to stay under the reply cap; pending covers the rest` });
+  out.pending = { since: input.since, until, ...(input.types?.length ? { types: input.types } : {}) };
   return out;
 }
 

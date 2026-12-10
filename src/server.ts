@@ -268,7 +268,8 @@ function buildServer(env: Env): McpServer {
         description:
           "What changed in Notion since a time, from Notion's webhook events, matched to Workspace Map rows: each changed " +
           "page or data source with its event types, last change and map rows (direct or through the page's data source), plus a " +
-          "count of unmapped ones. Events are kept 30 days. Newest first; if the result has `pending`, call again with exactly those arguments for older changes.",
+          "count of unmapped ones (comment and block events always land there). Events are kept 30 days. Newest first; if the result has `pending`, " +
+          "call again with exactly those arguments for older changes (a change spanning both windows appears in each, with its events split).",
         inputSchema: {
           since: z.string().describe("ISO date or time, e.g. 2026-12-10T00:00:00Z"),
           until: z.string().optional().describe("ISO date or time, exclusive; omitted = now"),

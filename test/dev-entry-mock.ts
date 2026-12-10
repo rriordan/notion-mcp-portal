@@ -9,7 +9,7 @@ export default {
   // /__confirm stands in for Robert's one SQL line that confirms the pasted token.
   fetch: async (req: Request, env: Env, ctx: ExecutionContext) => {
     const path = new URL(req.url).pathname;
-    if (path === "/notion") return handleHook(req, d1Store(env.CHANGES!));
+    if (path.startsWith("/notion")) return handleHook({ HOOK_PATH_SECRET: "mock-path-secret" }, req, d1Store(env.CHANGES!));
     if (path === "/__confirm") {
       await d1Store(env.CHANGES!).confirm(await req.text());
       return new Response("ok");
