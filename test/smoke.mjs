@@ -43,7 +43,8 @@ const BUNDLE = tools.includes("governance_bundle");
 if (process.env.SMOKE_EXPECT_BUNDLE) check("governance_bundle listed", BUNDLE, BUNDLE ? "" : "is GOVERNANCE_README_ID set?");
 const IMPACT = tools.includes("workspace_impact");
 if (process.env.SMOKE_EXPECT_IMPACT) check("workspace_impact listed", IMPACT, IMPACT ? "" : "are WORKSPACE_MAP_DATA_SOURCE_ID and RESPONSIBILITIES_DATA_SOURCE_ID set?");
-const wantTools = [...(BUNDLE ? ["governance_bundle"] : []), "notion_find_endpoints", "notion_request", ...(IMPACT ? ["workspace_impact"] : [])];
+const CHANGES = tools.includes("workspace_changes");
+const wantTools = [...(BUNDLE ? ["governance_bundle"] : []), "notion_find_endpoints", "notion_request", ...(CHANGES ? ["workspace_changes"] : []), ...(IMPACT ? ["workspace_impact"] : [])];
 check("tools listed", tools.join() === wantTools.join(), tools.join());
 
 if (BUNDLE) {
