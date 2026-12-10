@@ -4,6 +4,8 @@
  *   notion_find_endpoints -> keyword search over the Notion OpenAPI spec; pass
  *                            operation_id to get that endpoint's full parameter/body schema
  *   notion_request        -> call any Notion API endpoint (method, path, query, body)
+ *   governance_bundle     -> optional: session-start governance (GOVERNANCE_README_ID)
+ *   workspace_impact      -> optional: what a change would touch (Workspace Map + Responsibilities ids)
  *
  * Security: a valid Cloudflare Access JWT is required on every request; the Notion
  * token is a Worker secret and never reaches the model.
@@ -21,6 +23,7 @@ import { describeComponent, describeOperation } from "./resolve";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
 import { SECTIONS, buildBundle, fitBundle } from "./governance";
+import { IMPACT_SECTIONS, buildImpact, fitImpact } from "./impact";
 import { effectiveFormat, fitKey, isReplayable, shape } from "./shape";
 import { timed } from "./timing";
 
@@ -209,6 +212,37 @@ function buildServer(env: Env): McpServer {
         try {
           // Fitted by whole sections, so the reply is always valid JSON and text() never cuts it.
           return text(fitBundle(await buildBundle(readmeId, { scope, guides, schemas, sections, fresh },(r) => notionRequest(env, r)), scope, fresh));
+        } catch (e) {
+          return text(String(e instanceof Error ? e.message : e), true);
+        }
+      }),
+    );
+  }
+
+  const mapId = env.WORKSPACE_MAP_DATA_SOURCE_ID?.trim();
+  const dutiesId = env.RESPONSIBILITIES_DATA_SOURCE_ID?.trim();
+  if (mapId && dutiesId) {
+    const cfg = { mapId, dutiesId, jobsId: env.SCHEDULED_JOBS_DATA_SOURCE_ID?.trim() || undefined };
+    server.registerTool(
+      "workspace_impact",
+      {
+        title: "Workspace impact",
+        annotations: { readOnlyHint: true }, // reads Notion, writes nothing
+        description:
+          "Before changing, renaming, moving or retiring something in Notion: its Workspace Map row(s), the map rows it " +
+          "connects to and from, the duties that write, read, rely on or define it, their owner jobs and guides, a computed " +
+          "risk (unmapped, high, medium, low) and flags. Read-only. If the result has `pending`, call again with exactly those arguments for the rest.",
+        inputSchema: {
+          target: z.string().describe("A Notion link or id (32-character or dashed), a view:// or ?v= link, or MAP-n"),
+          include_retired: z.boolean().optional().describe("Also return Retired duties and map rows (default false)"),
+          sections: z.array(z.enum(IMPACT_SECTIONS)).optional().describe("Parts to return; omitted = all. Risk and flags always come back"),
+        },
+      },
+      timed("workspace_impact", async ({ target, include_retired, sections }) => {
+        try {
+          const input = { target, include_retired, sections };
+          // Fitted by whole sections (or cut lists, counted in errors), so the reply is always valid JSON.
+          return text(fitImpact(await buildImpact(cfg, input, (r) => notionRequest(env, r)), input));
         } catch (e) {
           return text(String(e instanceof Error ? e.message : e), true);
         }

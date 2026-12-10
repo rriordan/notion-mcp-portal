@@ -28,6 +28,13 @@ export interface Env {
    */
   GOVERNANCE_README_ID?: string;
   /**
+   * Optional: data source IDs of the Workspace Map and Responsibilities. When both are set, the
+   * workspace_impact tool is registered. SCHEDULED_JOBS_DATA_SOURCE_ID adds job names and status.
+   */
+  WORKSPACE_MAP_DATA_SOURCE_ID?: string;
+  RESPONSIBILITIES_DATA_SOURCE_ID?: string;
+  SCHEDULED_JOBS_DATA_SOURCE_ID?: string;
+  /**
    * Optional: read timeout per Notion call in ms (default 10000). Writes get 3 times as long, as
    * with the defaults (30000). Unset or invalid uses the defaults. The mock e2e config sets 300.
    */

@@ -3,7 +3,8 @@
 //   SMOKE_MCP_URL=http://127.0.0.1:8787/mcp SMOKE_DATA_SOURCE_ID=<id> node test/smoke.mjs
 // Optional: SMOKE_EXPECT_VERSION=1.3.0, SMOKE_DELAY_MS=2500 (pause before each call),
 // SMOKE_SCOPE=<a Preferences Scope option> (also checks governance_bundle with that scope),
-// SMOKE_EXPECT_BUNDLE=1 (fail if governance_bundle isn't listed, e.g. GOVERNANCE_README_ID was not set).
+// SMOKE_EXPECT_BUNDLE=1 (fail if governance_bundle isn't listed, e.g. GOVERNANCE_README_ID was not set),
+// SMOKE_EXPECT_IMPACT=1 (fail if workspace_impact isn't listed), SMOKE_IMPACT_TARGET=<MAP-n or a link> (also calls it).
 //
 // Every Notion call is a GET or a query POST. The write-shaped calls never reach Notion as writes:
 // a POST with an offset is refused by the server, and a dry_run page update only reads the page. Needs a server with a real NOTION_TOKEN.
@@ -40,11 +41,10 @@ if (WANT_VERSION) check("serverInfo.version", info?.version === WANT_VERSION, `w
 const tools = (await mcp.listTools()).tools.map((t) => t.name).sort();
 const BUNDLE = tools.includes("governance_bundle");
 if (process.env.SMOKE_EXPECT_BUNDLE) check("governance_bundle listed", BUNDLE, BUNDLE ? "" : "is GOVERNANCE_README_ID set?");
-check(
-  "tools listed",
-  tools.join() === (BUNDLE ? "governance_bundle,notion_find_endpoints,notion_request" : "notion_find_endpoints,notion_request"),
-  tools.join(),
-);
+const IMPACT = tools.includes("workspace_impact");
+if (process.env.SMOKE_EXPECT_IMPACT) check("workspace_impact listed", IMPACT, IMPACT ? "" : "are WORKSPACE_MAP_DATA_SOURCE_ID and RESPONSIBILITIES_DATA_SOURCE_ID set?");
+const wantTools = [...(BUNDLE ? ["governance_bundle"] : []), "notion_find_endpoints", "notion_request", ...(IMPACT ? ["workspace_impact"] : [])];
+check("tools listed", tools.join() === wantTools.join(), tools.join());
 
 if (BUNDLE) {
   // One reply is always whole JSON within the cap; what didn't fit is named in `pending`.
@@ -67,6 +67,16 @@ if (BUNDLE) {
       s.error ?? `${s.json.preferences?.rows?.length} rows`,
     );
   }
+}
+
+const IMPACT_TARGET = process.env.SMOKE_IMPACT_TARGET;
+if (IMPACT && IMPACT_TARGET) {
+  const { r, t, json } = await call("workspace_impact", { target: IMPACT_TARGET });
+  check(
+    "workspace_impact: mapped, no errors, within the cap",
+    !r.isError && t.length <= 24_000 && json?.errors?.length === 0 && json.risk !== "unmapped",
+    r.isError ? t.slice(0, 200) : `${t.length} chars, risk ${json?.risk}, ${JSON.stringify(json?.errors).slice(0, 200)}`,
+  );
 }
 
 const eps = await call("notion_find_endpoints", { query: "" });

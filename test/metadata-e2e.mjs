@@ -23,6 +23,7 @@ const want = {
   notion_find_endpoints: { title: "Find Notion endpoints", annotations: { readOnlyHint: true, openWorldHint: false } },
   notion_request: { title: "Call the Notion API", annotations: undefined },
   governance_bundle: { title: "Governance bundle", annotations: { readOnlyHint: true } }, // mock config sets GOVERNANCE_README_ID
+  workspace_impact: { title: "Workspace impact", annotations: { readOnlyHint: true } }, // mock config sets both data source ids
 };
 for (const [name, w] of Object.entries(want)) {
   const t = byName[name];
