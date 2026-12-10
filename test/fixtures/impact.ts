@@ -10,6 +10,12 @@ export const NOW = Date.parse("2026-12-10T12:00:00Z");
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const A_BARE = A.replace(/-/g, "");
 const TRASHED = "99999999-9999-4999-8999-999999999999";
+const PAIR = "14141414-1414-4414-8414-141414141414";
+const DB16 = "16161616-1616-4616-8616-161616161616";
+const DS16 = "16161616-1616-4616-8616-dddddddddd16";
+const DB17 = "17171717-1717-4717-8717-171717171717";
+const DS17 = "17171717-1717-4717-8717-dddddddddd17";
+const many = (n: number) => Array.from({ length: n }, (_, i) => `x${i}`);
 
 type Row = { id: string; [prop: string]: unknown };
 
@@ -43,6 +49,15 @@ const MAP: Row[] = [
   map(10, { id: "m10", Name: "Old store", Status: "Retired" }),
   map(11, { id: "m11", Name: "Hermes", Kind: "Agent", Check: "" }),
   map(12, { id: "m12", Name: "Busy hub" }),
+  map(13, { id: "m13", Name: "Written by a wide duty" }),
+  map(14, { id: "m14", Name: "Old row", Status: "Retired", "Notion ID": PAIR }),
+  map(15, { id: "m15", Name: "New row", "Notion ID": PAIR }),
+  map(16, { id: "m16", Name: "Stored as database", Kind: "Database", "Notion ID": DB16 }),
+  map(17, { id: "m17", Name: "Stored as data source", Kind: "Database", "Notion ID": DS17 }),
+  map(18, { id: "m18", Name: "Read by many paused duties" }),
+  map(19, { id: "m19", Name: "Written by a paused duty" }),
+  map(20, { id: "m20", Name: "Busy neighbour", "Connected from": many(30) }),
+  map(21, { id: "m21", Name: "Links to many", "Connects to": [...many(27), "m20", "x99"] }),
   ...Array.from({ length: 400 }, (_, i) =>
     map(100 + i, { id: `n${i}`, Name: `Neighbour ${i}: a page with a fairly long descriptive title`, Link: `https://app.notion.com/p/${String(i).padStart(32, "0")}`, "Connects to": ["m12"] }),
   ),
@@ -60,6 +75,10 @@ const RESP: Row[] = [
   duty("R-90", { Reads: ["m9"], "Owner job": ["j2"], "Job status": ["Paused"] }),
   duty("R-100", { Writes: ["m10"], "Owner job": ["j1"], "Job status": ["Active"] }),
   duty("R-120", { Reads: ["m12"] }),
+  duty("R-130", { Writes: [...many(27), "m13", "x98", "x97"], "Owner job": ["j1"], "Job status": ["Active"] }),
+  duty("R-150", { Reads: ["m15"] }),
+  ...Array.from({ length: 60 }, (_, i) => duty(`R-18${i}`, { Reads: ["m18"], "Owner job": ["j2"], "Job status": ["Paused"] })),
+  duty("R-190", { Status: "Paused", Writes: ["m19"] }),
 ];
 
 const JOBS: Row[] = [
@@ -80,7 +99,15 @@ const PAGES: Record<string, unknown> = {
   },
   [TRASHED]: { object: "page", id: TRASHED, in_trash: true, parent: { type: "page_id", page_id: "x" } },
 };
-const DATA_SOURCES: Record<string, unknown> = { [A]: { object: "data_source", id: A, in_trash: false } };
+const DATA_SOURCES: Record<string, unknown> = {
+  [A]: { object: "data_source", id: A, in_trash: false, parent: { type: "database_id", database_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" } },
+  [DS16]: { object: "data_source", id: DS16, in_trash: false, parent: { type: "database_id", database_id: DB16 } },
+  [DS17]: { object: "data_source", id: DS17, in_trash: true, parent: { type: "database_id", database_id: DB17 } },
+};
+const DATABASES: Record<string, unknown> = {
+  [DB16]: { object: "database", id: DB16, in_trash: false, data_sources: [{ id: DS16 }] },
+  [DB17]: { object: "database", id: DB17, in_trash: true, data_sources: [{ id: DS17 }] },
+};
 
 function prop(ds: string, name: string, v: unknown): unknown {
   const type = TYPES[ds][name];
@@ -97,8 +124,11 @@ function prop(ds: string, name: string, v: unknown): unknown {
       return { type, date: v ? { start: v } : null };
     case "unique_id":
       return { type, unique_id: v === undefined ? null : { prefix: PREFIX[ds], number: v } };
-    case "relation":
-      return { type, relation: ((v as string[]) ?? []).map((id) => ({ id })), has_more: false };
+    case "relation": {
+      // Notion sends at most 25 items per relation in a query result.
+      const ids = (v as string[]) ?? [];
+      return { type, relation: ids.slice(0, 25).map((id) => ({ id })), has_more: ids.length > 25 };
+    }
     case "rollup":
       return { type, rollup: { type: "array", array: ((v as string[]) ?? []).map((n) => ({ type: "select", select: { name: n } })) } };
   }
@@ -141,8 +171,12 @@ export function impactRoute(method: string, path: string, body: any): { status: 
   }
   const g = /^\/v1\/(pages|data_sources|databases)\/([^/]+)$/.exec(path);
   if (method === "GET" && g) {
-    const found = g[1] === "pages" ? PAGES[g[2]] : g[1] === "data_sources" ? DATA_SOURCES[g[2]] : undefined;
+    const found = g[1] === "pages" ? PAGES[g[2]] : g[1] === "data_sources" ? DATA_SOURCES[g[2]] : DATABASES[g[2]];
     if (found) return { status: 200, body: found };
+    // Like Notion: a page read on a database or data source id is a 400, not a 404.
+    if (g[1] === "pages" && (DATA_SOURCES[g[2]] || DATABASES[g[2]])) {
+      return { status: 400, body: { object: "error", status: 400, code: "validation_error", message: `Provided ID ${g[2]} is a database, not a page.` } };
+    }
     // Anything else falls through to the mock's own routes, or its 404.
   }
   return undefined;

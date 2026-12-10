@@ -23,7 +23,7 @@ import { describeComponent, describeOperation } from "./resolve";
 import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
 import { SECTIONS, buildBundle, fitBundle } from "./governance";
-import { IMPACT_SECTIONS, buildImpact, fitImpact } from "./impact";
+import { IMPACT_SECTIONS, buildImpact, fitImpact, impactUsage } from "./impact";
 import { effectiveFormat, fitKey, isReplayable, shape } from "./shape";
 import { timed } from "./timing";
 
@@ -234,15 +234,19 @@ function buildServer(env: Env): McpServer {
           "risk (unmapped, high, medium, low) and flags. Read-only. If the result has `pending`, call again with exactly those arguments for the rest.",
         inputSchema: {
           target: z.string().describe("A Notion link or id (32-character or dashed), a view:// or ?v= link, or MAP-n"),
-          include_retired: z.boolean().optional().describe("Also return Retired duties and map rows (default false)"),
+          include_retired: z.boolean().optional().describe("Also return Retired duties and neighbouring map rows (default false); the target's own rows always come back"),
           sections: z.array(z.enum(IMPACT_SECTIONS)).optional().describe("Parts to return; omitted = all. Risk and flags always come back"),
         },
       },
       timed("workspace_impact", async ({ target, include_retired, sections }) => {
         try {
           const input = { target, include_retired, sections };
+          let requests = 0;
+          const impact = await buildImpact(cfg, input, (r) => (requests++, notionRequest(env, r)));
           // Fitted by whole sections (or cut lists, counted in errors), so the reply is always valid JSON.
-          return text(fitImpact(await buildImpact(cfg, input, (r) => notionRequest(env, r)), input));
+          const fitted = fitImpact(impact, input);
+          // The usage log (risk, match, counts) rides on this call's tool_call line; no ids or text.
+          return { ...text(fitted), _log: impactUsage(impact, fitted, requests) };
         } catch (e) {
           return text(String(e instanceof Error ? e.message : e), true);
         }
