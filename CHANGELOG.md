@@ -4,6 +4,8 @@
 
 Phase 2 of the Workspace watcher: a public webhook receiver and a read-only tool that says what changed in Notion and which map rows it touches.
 
+Deployed 2026-12-11 as version `9b413797-1ea3-4948-ba9a-61a7561739d2`; previous version (1.16.0) `cf720cc4-7adf-4f0a-90e9-6e330d2f9dfe`. The `notion-hooks` Worker (new) is at `c1592824-af03-493b-8cb3-6fece916f2bc`.
+
 ### Added
 
 - `notion-hooks`, a second Worker (`src/hooks.ts`, `wrangler.hooks.example.jsonc`) that receives Notion integration webhooks on its own hostname. It answers `POST /notion/<HOOK_PATH_SECRET>` only (a Worker secret; none set means every request is 404), reads bodies as a stream capped at 64 KB, and checks the signature over the raw bytes before any D1 read. It keeps unsigned verification tokens as candidates for Robert to confirm, accepts only events signed with the confirmed token (constant-time HMAC check), and stores only event id, type, entity and time in D1, purged after 30 days by a daily cron.
@@ -13,6 +15,8 @@ Phase 2 of the Workspace watcher: a public webhook receiver and a read-only tool
 ## 1.17.0
 
 A new optional read-only tool, `workspace_impact`, tells an agent what a Notion change would touch before it makes it.
+
+Released with 1.18.0 on 2026-12-11; it was never deployed on its own.
 
 ### Added
 
