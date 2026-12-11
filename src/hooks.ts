@@ -6,8 +6,8 @@
  *    Notion); anything else is 404, and with no secret set everything is. The secret path keeps
  *    scanners from planting tokens or spending D1 calls.
  *  - Bodies are read as a byte stream and refused past 64 KB, chunked or not.
- *  - The one unsigned request it accepts is Notion's setup call, a body holding only
- *    `verification_token` (printable ASCII, no spaces). It is kept as a candidate (at most 5) for
+ *  - The one request it accepts without checking a signature is Notion's setup call, a body holding only
+ *    `verification_token` (Notion signs it too, with the token itself, which proves nothing) (printable ASCII, no spaces). It is kept as a candidate (at most 5) for
  *    Robert to read from D1, paste into Notion and confirm with one SQL line (README); once one is
  *    confirmed, no more are accepted.
  *  - Every other request needs `X-Notion-Signature: sha256=<HMAC-SHA256 of the raw body bytes>`
@@ -90,24 +90,24 @@ export async function handleHook(env: HooksEnv, request: Request, store: ChangeS
   const raw = await readCapped(request, MAX_BODY);
   if (!raw) return reply(413, "too large");
   const header = request.headers.get("x-notion-signature");
+  const body = parse(raw);
+  // Notion's one-time setup call: a body of only a verification_token. Notion sends an
+  // X-Notion-Signature on it too (seen live, 2026-12-11), so the body's shape decides, not the header.
+  // An event always has more keys, so the two can't be mistaken for each other.
+  const setupToken = isObj(body) && Object.keys(body).length === 1 && typeof body.verification_token === "string" && TOKEN_FORMAT.test(body.verification_token) ? body.verification_token : null;
 
-  if (header === null) {
-    // Notion's one-time setup call: only a verification_token, unsigned.
-    const body = parse(raw);
-    if (!isObj(body) || Object.keys(body).length !== 1 || typeof body.verification_token !== "string" || !TOKEN_FORMAT.test(body.verification_token)) {
-      return REFUSED();
-    }
+  if (header === null || setupToken !== null) {
+    if (setupToken === null) return REFUSED();
     if ((await store.tokens()).some((t) => t.confirmed)) return REFUSED();
-    if (!(await store.addCandidate(body.verification_token, new Date(now).toISOString(), MAX_CANDIDATES))) return reply(409, "too many candidates");
+    if (!(await store.addCandidate(setupToken, new Date(now).toISOString(), MAX_CANDIDATES))) return reply(409, "too many candidates");
     return reply(200, "ok");
   }
 
   // Signed: check the header's shape before any store call, then only the confirmed token counts.
-  if (!SIGNATURE.test(header.trim())) return REFUSED();
+  if (header === null || !SIGNATURE.test(header.trim())) return REFUSED();
   const token = (await store.tokens()).find((t) => t.confirmed)?.token;
   if (!token || !(await signatureMatches(raw, header, token))) return REFUSED();
 
-  const body = parse(raw);
   if (body === undefined) return reply(400, "bad json");
   const entity = isObj(body) ? body.entity : undefined;
   const ts = isObj(body) && typeof body.timestamp === "string" ? Date.parse(body.timestamp) : NaN;

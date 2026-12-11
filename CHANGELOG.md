@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.18.1
+
+The webhook receiver now accepts Notion's setup call. Notion signs it with an `X-Notion-Signature` header, which the receiver took for a signed event and refused with 401, so no verification token could be captured.
+
+### Fixed
+
+- `notion-hooks` decides the setup call by its body (only a `verification_token`), not by the absence of a signature header. Events are unaffected: they carry other keys and still need a signature from the confirmed token.
+
 ## 1.18.0
 
 Phase 2 of the Workspace watcher: a public webhook receiver and a read-only tool that says what changed in Notion and which map rows it touches.
