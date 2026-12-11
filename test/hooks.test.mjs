@@ -53,6 +53,15 @@ test("candidates are capped", async () => {
   assert.equal((await handleHook(ENV, post(JSON.stringify({ verification_token: "one-more" })), store, NOW)).status, 409);
 });
 
+test("Notion's setup call carries an X-Notion-Signature header and is still kept as a candidate", async () => {
+  const store = memoryStore();
+  const body = JSON.stringify({ verification_token: TOKEN });
+  assert.equal((await handleHook(ENV, post(body, { "x-notion-signature": await sign(body, TOKEN) }), store, NOW)).status, 200);
+  assert.deepEqual((await store.tokens()).map((t) => t.token), [TOKEN]);
+  // A bad header on a non-setup body is still refused.
+  assert.equal((await handleHook(ENV, post(JSON.stringify({ type: "x" }), { "x-notion-signature": "nope" }), store, NOW)).status, 401);
+});
+
 test("only a token Robert confirmed can sign: a planted candidate can't take over", async () => {
   const store = await verified();
   await handleHook(ENV, post(JSON.stringify({ verification_token: "planted" })), store, NOW);
