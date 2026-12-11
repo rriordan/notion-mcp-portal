@@ -6,6 +6,7 @@
  *   notion_request        -> call any Notion API endpoint (method, path, query, body)
  *   governance_bundle     -> optional: session-start governance (GOVERNANCE_README_ID)
  *   workspace_impact      -> optional: what a change would touch (Workspace Map + Responsibilities ids)
+ *   workspace_changes     -> optional: what changed since a time (CHANGES D1 from notion-hooks + map id)
  *
  * Security: a valid Cloudflare Access JWT is required on every request; the Notion
  * token is a Worker secret and never reaches the model.
@@ -24,6 +25,8 @@ import { text } from "./text";
 import pkg from "../package.json" with { type: "json" };
 import { SECTIONS, buildBundle, fitBundle } from "./governance";
 import { IMPACT_SECTIONS, buildImpact, fitImpact, impactUsage } from "./impact";
+import { buildChanges, changesUsage, fitChanges } from "./changes";
+import { d1Store } from "./changes-store";
 import { effectiveFormat, fitKey, isReplayable, shape } from "./shape";
 import { timed } from "./timing";
 
@@ -247,6 +250,39 @@ function buildServer(env: Env): McpServer {
           const fitted = fitImpact(impact, input);
           // The usage log (risk, match, counts) rides on this call's tool_call line; no ids or text.
           return { ...text(fitted), _log: impactUsage(impact, fitted, requests) };
+        } catch (e) {
+          return text(String(e instanceof Error ? e.message : e), true);
+        }
+      }),
+    );
+  }
+
+  const changesDb = env.CHANGES;
+  if (changesDb && mapId) {
+    const store = d1Store(changesDb);
+    server.registerTool(
+      "workspace_changes",
+      {
+        title: "Workspace changes",
+        annotations: { readOnlyHint: true }, // reads stored events and Notion, writes nothing
+        description:
+          "What changed in Notion since a time, from Notion's webhook events, matched to Workspace Map rows: each changed " +
+          "page or data source with its event types, last change and map rows (direct or through the page's data source), plus a " +
+          "count of unmapped ones (comment and block events always land there). Events are kept 30 days. Newest first; if the result has `pending`, " +
+          "call again with exactly those arguments for older changes (a change spanning both windows appears in each, with its events split).",
+        inputSchema: {
+          since: z.string().describe("ISO date or time, e.g. 2026-12-10T00:00:00Z"),
+          until: z.string().optional().describe("ISO date or time, exclusive; omitted = now"),
+          types: z.array(z.string()).max(20).optional().describe("Event types to keep, e.g. page.created; omitted = all"),
+        },
+      },
+      timed("workspace_changes", async ({ since, until, types }) => {
+        try {
+          const input = { since, until, types };
+          let requests = 0;
+          const changes = await buildChanges({ mapId }, store, input, (r) => (requests++, notionRequest(env, r)));
+          const fitted = fitChanges(changes, input);
+          return { ...text(fitted), _log: changesUsage(changes, fitted, requests) };
         } catch (e) {
           return text(String(e instanceof Error ? e.message : e), true);
         }

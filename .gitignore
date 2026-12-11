@@ -4,5 +4,6 @@ dist/
 .dev.vars
 .env
 wrangler.jsonc
+wrangler.hooks.jsonc
 bench/official-tools.json
 .serena/

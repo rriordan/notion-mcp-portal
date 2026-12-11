@@ -1,0 +1,24 @@
+{
+  // notion-hooks: the public receiver for Notion integration webhooks (README → Optional: workspace_changes).
+  // Copy to wrangler.hooks.jsonc (gitignored), fill in the hostname and the D1 id, then
+  // npx wrangler deploy -c wrangler.hooks.jsonc
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "notion-hooks",
+  "main": "src/hooks.ts",
+  "compatibility_date": "2026-10-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Public on purpose (Notion can't pass Access), so it is served only on its own hostname:
+  // workers.dev and preview URLs stay off. The receiver answers POST /notion and nothing else.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "hooks.example.com", "custom_domain": true }],
+
+  // The same D1 database is bound as CHANGES on the MCP Worker, which reads it for workspace_changes.
+  // npx wrangler d1 create notion-changes, then paste its id here and in wrangler.jsonc.
+  "d1_databases": [{ "binding": "CHANGES", "database_name": "notion-changes", "database_id": "00000000-0000-0000-0000-000000000000" }],
+
+  // Daily purge of events older than 30 days.
+  "triggers": { "crons": ["17 9 * * *"] }
+}

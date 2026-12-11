@@ -34,6 +34,8 @@ export interface Env {
   WORKSPACE_MAP_DATA_SOURCE_ID?: string;
   RESPONSIBILITIES_DATA_SOURCE_ID?: string;
   SCHEDULED_JOBS_DATA_SOURCE_ID?: string;
+  /** Optional: the D1 database the notion-hooks receiver writes. With the map id set, workspace_changes is registered. */
+  CHANGES?: D1Database;
   /**
    * Optional: read timeout per Notion call in ms (default 10000). Writes get 3 times as long, as
    * with the defaults (30000). Unset or invalid uses the defaults. The mock e2e config sets 300.
