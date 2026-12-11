@@ -22,6 +22,11 @@
     "ACCESS_AUD": ""
     // Optional: the Notion page ID of your agents' README. Set it to turn on governance_bundle.
     // "GOVERNANCE_README_ID": ""
+    // Optional: Workspace Map and Responsibilities data source IDs. Set both to turn on workspace_impact;
+    // the Scheduled Jobs one adds job names and status.
+    // "WORKSPACE_MAP_DATA_SOURCE_ID": "",
+    // "RESPONSIBILITIES_DATA_SOURCE_ID": "",
+    // "SCHEDULED_JOBS_DATA_SOURCE_ID": ""
   }
   // Secret (not in this file): npx wrangler secret put NOTION_TOKEN
 }

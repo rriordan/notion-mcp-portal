@@ -51,7 +51,7 @@ await mcp.connect(new StreamableHTTPClientTransport(new URL(URL_)));
 
 const tools = await mcp.listTools();
 const names = tools.tools.map((t) => t.name).sort();
-check("tools/list has the three tools", ["governance_bundle", "notion_find_endpoints", "notion_request"].every((n) => names.includes(n)), names.join(", "));
+check("tools/list has the four tools", ["governance_bundle", "notion_find_endpoints", "notion_request", "workspace_impact"].every((n) => names.includes(n)), names.join(", "));
 
 let r;
 let thrown;

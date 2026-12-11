@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.17.0
+
+A new optional read-only tool, `workspace_impact`, tells an agent what a Notion change would touch before it makes it.
+
+### Added
+
+- `workspace_impact` (listed only when `WORKSPACE_MAP_DATA_SOURCE_ID` and `RESPONSIBILITIES_DATA_SOURCE_ID` are set; `SCHEDULED_JOBS_DATA_SOURCE_ID` adds job names and status). Give it a Notion link or id, a `view://` or `?v=` link, or `MAP-n`; it returns the Workspace Map row(s), the rows it connects to and from, the duties that write, read, rely on or define it, their owner jobs and guides, a computed risk tier (`unmapped`, `high`, `medium`, `low`) and flags. About 6 Notion requests for a mapped target, 4 at a time, each query capped at 5 pages (more only when Notion cuts a relation list or an alias is needed); `errors` first; a reply over the cap drops neighbours first and names them in `pending`.
+- A usage log for it: each call's `tool_call` line adds `risk`, `match` (direct, parent, alias, MAP-n, none), counts of map rows, neighbours and duties, `notion_requests` and `truncated`. No ids, titles or page text. `timed()` takes these from a tool's `_log` and keeps them out of the reply.
+- `npm run smoke` checks it when `SMOKE_EXPECT_IMPACT=1` or `SMOKE_IMPACT_TARGET` is set, and accepts it in the tool list.
+
 ## 1.16.0
 
 The bundled Notion spec catches up with Notion's change to views, the `filter_properties` hint works with Notion's new error wording, and the post-deploy smoke test checks property hints.

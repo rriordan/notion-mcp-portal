@@ -99,7 +99,7 @@ function decodedOnce(value: string): string {
 }
 
 /** The dashed id a value names when it is a Notion link, raw or percent-encoded; else undefined. */
-function linkId(value: string, block: boolean): string | undefined {
+export function linkId(value: string, block: boolean): string | undefined {
   const link = decodedOnce(value.trim());
   const url = notionUrl(link);
   return url ? idFromLink(link, url, block) : undefined;

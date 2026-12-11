@@ -120,7 +120,7 @@ const pagingMessage = ({ stopped, read }: PagingStop, fate: RowsFate) => {
  * `fn` with at most `max` calls running; the rest start in the order they were made. A slot is held
  * only while `fn` itself runs, so a follow-up call chained on a result can't deadlock.
  */
-function limit<A, R>(fn: (arg: A) => Promise<R>, max: number): (arg: A) => Promise<R> {
+export function limit<A, R>(fn: (arg: A) => Promise<R>, max: number): (arg: A) => Promise<R> {
   let active = 0;
   const waiting: (() => void)[] = [];
   return async (arg) => {

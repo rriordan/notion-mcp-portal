@@ -32,3 +32,11 @@ test("a thrown error is logged and still thrown", async () => {
   await assert.rejects(run(), /boom/);
   assert.deepEqual(JSON.parse(lines[0]), { event: "tool_call", tool: "notion_find_endpoints", ms: 3, error: true });
 });
+
+test("a reply's _log fields join the line and are removed from the reply", async () => {
+  const lines = [];
+  const run = timed("workspace_impact", async () => ({ content: [], _log: { risk: "high", map_rows: 1 } }), clock(0, 7), (l) => lines.push(l));
+  const out = await run();
+  assert.equal("_log" in out, false);
+  assert.deepEqual(JSON.parse(lines[0]), { event: "tool_call", tool: "workspace_impact", ms: 7, error: false, risk: "high", map_rows: 1 });
+});

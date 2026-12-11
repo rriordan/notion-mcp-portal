@@ -1,6 +1,7 @@
 // LOCAL TESTING ONLY. A stand-in for api.notion.com: one data source with 250 wide rows, paged by
 // page_size and start_cursor like the real one. Used by dev-entry-mock.ts; never deployed.
 import { AL_DS, PREFS_DS } from "./fixtures/datasources.ts";
+import { impactRoute } from "./fixtures/impact.ts";
 import { AL_ID, GUIDE_ID, LONG_A_ID, LONG_B_ID, PREFS_ID, README_MD } from "./fixtures/readme.ts";
 
 const TOTAL = 250;
@@ -269,6 +270,11 @@ export async function mockFetch(input: RequestInfo | URL, init?: RequestInit): P
   if (method === "POST" && /^\/v1\/data_sources\/mock-ds\/query$/.test(url.pathname)) {
     stats.notionCalls++;
     return listPage(TOTAL, size, cursor, row, { type: "page_or_data_source", page_or_data_source: {} });
+  }
+  const impact = impactRoute(method, url.pathname, body);
+  if (impact) {
+    stats.notionCalls++;
+    return json(impact.body, impact.status);
   }
   if (method === "GET" && url.pathname === "/v1/pages/mock-files") {
     stats.notionCalls++;
