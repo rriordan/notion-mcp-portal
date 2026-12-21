@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.19.0
+
+map-sync: a nightly cron on the MCP Worker that does the mechanical Workspace Map upkeep in plain code, with no AI.
+
+### Added
+
+- `scheduled()` on the MCP Worker and `src/map-sync.ts`: each night it adds map rows for unmapped data sources (at most 10 a run), counts rows for Active Database rows and flags drops of more than 20% or to 0, runs Exists checks (a pass sets Last verified; a failure is reported, the row untouched), counts Active rows with a blank Check, and writes one Activity Log row only when something was added, flagged or failed. It never deletes, retires or edits Check text.
+- Work is sliced: each invocation spends at most `MAP_SYNC_BUDGET` Notion calls (default 40), about 3 a second, and keeps its cursor in the `CHANGES` D1 (new `job_state` table).
+- `wrangler.example.jsonc` has the cron (`*/10 6-7 * * *`) and the optional `ACTIVITY_LOG_DATA_SOURCE_ID` and `MAP_SYNC_BUDGET` vars; docs/SETUP.md step 9 covers turning it on.
+
 ## 1.18.1
 
 The webhook receiver now accepts Notion's setup call. Notion signs it with an `X-Notion-Signature` header, which the receiver took for a signed event and refused with 401, so no verification token could be captured.

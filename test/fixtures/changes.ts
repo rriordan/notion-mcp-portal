@@ -4,6 +4,7 @@ import type { ChangeEvent, ChangeStore, EntityQuery } from "../../src/changes-st
 export function memoryStore(): ChangeStore & { events: ChangeEvent[]; tokenRows: { token: string; confirmed: boolean; at: string }[] } {
   const events: ChangeEvent[] = [];
   const tokenRows: { token: string; confirmed: boolean; at: string }[] = [];
+  const state = new Map<string, string>();
   const inWindow = (e: ChangeEvent, q: EntityQuery) =>
     e.ts >= q.since && (!q.until || e.ts < q.until) && (!q.types?.length || q.types.includes(e.type));
   return {
@@ -50,6 +51,12 @@ export function memoryStore(): ChangeStore & { events: ChangeEvent[]; tokenRows:
       const out: Record<string, number> = {};
       for (const e of events.filter((x) => inWindow(x, q))) out[e.type] = (out[e.type] ?? 0) + 1;
       return out;
+    },
+    async getState(key) {
+      return state.get(key) ?? null;
+    },
+    async putState(key, value) {
+      state.set(key, value);
     },
   };
 }

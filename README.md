@@ -168,6 +168,18 @@ A second Worker, `notion-hooks` (`src/hooks.ts`, config `wrangler.hooks.example.
 
 To rotate, delete the subscription in Notion, `DELETE FROM hook_tokens`, and repeat steps 3 and 4.
 
+### Optional: map-sync (nightly Workspace Map upkeep)
+
+A cron on the MCP Worker (`scheduled()` in `src/server.ts`, logic in `src/map-sync.ts`) does the mechanical part of the nightly map upkeep, with no AI. It runs when the `CHANGES` D1 binding and `WORKSPACE_MAP_DATA_SOURCE_ID` are set and `triggers.crons` is in `wrangler.jsonc` (the example has `*/10 6-7 * * *`: every 10 minutes from 06:00 to 07:59 UTC). One run per night (America/Chicago date), done in slices: each invocation makes at most `MAP_SYNC_BUDGET` Notion calls (default 40, minimum 5), about 3 a second, and saves where it stopped in D1 (`job_state`). A run:
+
+1. Reads every map row, then lists every data source the integration can see. Each one whose id, or its database's id, appears in no map row's `Notion ID` or `Link` gets a new row (Kind Database, Status Active, Check type Exists, Last verified today), at most 10 a run; the rest wait for the next night.
+2. Counts the rows of every Active Database row's data source and writes `Rows` and `Rows counted`. A count below 80% of the previous `Rows`, or a fall to 0, is flagged.
+3. Runs every Active row's Exists check: the data source (Kind Database), view (Kind View) or page opens, isn't in Trash or archived, and its title equals `Name` (trimmed, case-insensitive). A pass sets `Last verified`; a failure is reported and the row is left as it was.
+4. Counts Active rows (other than Agent and External) with a blank `Check`.
+5. If anything was added, flagged or failed, writes one row to the Activity Log (`vars.ACTIVITY_LOG_DATA_SOURCE_ID`; unset, the outcome goes to the Worker log only): Result Success, Partial (a check failed) or Failed (the run errored), a one-line summary, and a page with an Outcome table. Row counts alone write nothing.
+
+It never deletes or retires anything and never edits `Check`; on rows whose Check type is Query or Judgment it writes only `Rows` and `Rows counted`. A step that fails 3 invocations in a row ends the run as Failed, and a run still unfinished when the next night starts is logged as Failed. Besides the map fields above it reads `Check type` and `Rows`, and writes `Rows counted`.
+
 ## Local development
 
 ```bash

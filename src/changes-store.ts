@@ -1,7 +1,8 @@
 /**
  * Where the webhook receiver keeps Notion change events and its verification token, and where
  * workspace_changes reads them: one D1 database bound as CHANGES to both Workers. Each event keeps
- * only its id, type, entity id and type, and time. The schema is created on first use.
+ * only its id, type, entity id and type, and time. The schema is created on first use. The MCP
+ * Worker's map-sync cron also keeps its run cursor here (job_state).
  */
 export interface ChangeEvent {
   event_id: string;
@@ -37,9 +38,13 @@ export interface ChangeStore {
   /** Entities changed in the window, newest last change first, ties by entity id. */
   entities(q: EntityQuery): Promise<EntityChange[]>;
   counts(q: Omit<EntityQuery, "limit">): Promise<Record<string, number>>;
+  /** A scheduled job's saved state (map-sync's run cursor); null when none is saved. */
+  getState(key: string): Promise<string | null>;
+  putState(key: string, value: string, at: string): Promise<void>;
 }
 
 const SCHEMA = [
+  "CREATE TABLE IF NOT EXISTS job_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS hook_tokens (token TEXT PRIMARY KEY, received_at TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS events (event_id TEXT PRIMARY KEY, type TEXT NOT NULL, entity_id TEXT NOT NULL, entity_type TEXT NOT NULL, ts TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS events_ts ON events (ts)",
@@ -128,6 +133,18 @@ export function d1Store(db: D1Database): ChangeStore {
       const [w, args] = where(q);
       const { results } = await db.prepare(`SELECT type, COUNT(*) AS n FROM events WHERE ${w} GROUP BY type`).bind(...args).all<{ type: string; n: number }>();
       return Object.fromEntries(results.map((r) => [r.type, r.n]));
+    },
+    async getState(key) {
+      await init();
+      const row = await db.prepare("SELECT value FROM job_state WHERE key = ?").bind(key).first<{ value: string }>();
+      return row?.value ?? null;
+    },
+    async putState(key, value, at) {
+      await init();
+      await db
+        .prepare("INSERT INTO job_state (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+        .bind(key, value, at)
+        .run();
     },
   };
   stores.set(db, store);
