@@ -36,6 +36,10 @@ export interface Env {
   SCHEDULED_JOBS_DATA_SOURCE_ID?: string;
   /** Optional: the D1 database the notion-hooks receiver writes. With the map id set, workspace_changes is registered. */
   CHANGES?: D1Database;
+  /** Optional: the Activity Log data source map-sync writes its nightly row to; unset = Worker log only. */
+  ACTIVITY_LOG_DATA_SOURCE_ID?: string;
+  /** Optional: Notion calls per map-sync cron invocation (default 40). */
+  MAP_SYNC_BUDGET?: string | number;
   /**
    * Optional: read timeout per Notion call in ms (default 10000). Writes get 3 times as long, as
    * with the defaults (30000). Unset or invalid uses the defaults. The mock e2e config sets 300.

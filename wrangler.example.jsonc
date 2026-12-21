@@ -27,6 +27,14 @@
     // "WORKSPACE_MAP_DATA_SOURCE_ID": "",
     // "RESPONSIBILITIES_DATA_SOURCE_ID": "",
     // "SCHEDULED_JOBS_DATA_SOURCE_ID": ""
-  }
+    // Optional, for map-sync (the cron below): the Activity Log data source it writes its nightly row to,
+    // and the Notion calls each invocation may spend (default 40; keep it under 50 on the Free plan).
+    // "ACTIVITY_LOG_DATA_SOURCE_ID": "",
+    // "MAP_SYNC_BUDGET": "40"
+  },
+  // map-sync: nightly Workspace Map upkeep, every 10 minutes from 06:00 to 07:59 UTC. Each invocation does
+  // a slice and saves its place in the CHANGES D1 (bind it as for workspace_changes). Without CHANGES and
+  // WORKSPACE_MAP_DATA_SOURCE_ID it does nothing. Remove this block to turn it off.
+  "triggers": { "crons": ["*/10 6-7 * * *"] }
   // Secret (not in this file): npx wrangler secret put NOTION_TOKEN
 }

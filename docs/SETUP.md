@@ -121,3 +121,14 @@ Service tokens expire. Put the expiry date in your calendar and rotate before th
   - `/.well-known/cloudflare-access-protected-resource/mcp`
   - `/.well-known/oauth-authorization-server`
 - **Notion sharing.** Review which pages the integration can see from time to time.
+
+## 9. Optional: nightly map-sync cron
+
+map-sync (README → Optional: map-sync) runs from the MCP Worker's cron. To turn it on, in the deployed `wrangler.jsonc`:
+
+1. Keep (or add) `"triggers": { "crons": ["*/10 6-7 * * *"] }`. Cron times are UTC; 06:00–07:59 UTC is about midnight to 2 AM Central. Twelve invocations at the default budget give a run up to 480 Notion calls.
+2. Bind the `CHANGES` D1 database (README → Optional: `workspace_changes`) and set `vars.WORKSPACE_MAP_DATA_SOURCE_ID`. Without both, each invocation logs `skipped` and does nothing.
+3. Set `vars.ACTIVITY_LOG_DATA_SOURCE_ID` to the Activity Log's data source id so a run with something to report writes its row there. Share the Activity Log with the integration.
+4. Optional: `vars.MAP_SYNC_BUDGET`, the Notion calls per invocation (default 40, minimum 5). Keep it under 50 on the Workers Free plan, which allows 50 subrequests per invocation, retries included.
+
+Redeploy. To watch a run: `npx wrangler tail` during the window shows one `map_sync` line per invocation; the state is in D1: `npx wrangler d1 execute notion-changes --remote --command "SELECT value FROM job_state WHERE key = 'map-sync'"`. To start tonight's run over, delete that row.

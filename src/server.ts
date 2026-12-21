@@ -7,6 +7,7 @@
  *   governance_bundle     -> optional: session-start governance (GOVERNANCE_README_ID)
  *   workspace_impact      -> optional: what a change would touch (Workspace Map + Responsibilities ids)
  *   workspace_changes     -> optional: what changed since a time (CHANGES D1 from notion-hooks + map id)
+ *   scheduled() (cron)    -> optional: map-sync, nightly Workspace Map upkeep (CHANGES + map id)
  *
  * Security: a valid Cloudflare Access JWT is required on every request; the Notion
  * token is a Worker secret and never reaches the model.
@@ -27,6 +28,7 @@ import { SECTIONS, buildBundle, fitBundle } from "./governance";
 import { IMPACT_SECTIONS, buildImpact, fitImpact, impactUsage } from "./impact";
 import { buildChanges, changesUsage, fitChanges } from "./changes";
 import { d1Store } from "./changes-store";
+import { mapSyncConfig, mapSyncTick } from "./map-sync";
 import { effectiveFormat, fitKey, isReplayable, shape } from "./shape";
 import { timed } from "./timing";
 
@@ -302,5 +304,18 @@ export function handleMcp(request: Request, env: Env, ctx: ExecutionContext): Pr
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return (await gate(request, env)) ?? handleMcp(request, env, ctx);
+  },
+  /** map-sync: one slice of the nightly Workspace Map upkeep per cron invocation (triggers.crons in wrangler.jsonc). */
+  scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
+    const cfg = mapSyncConfig(env);
+    if (!cfg || !env.CHANGES || !env.NOTION_TOKEN) {
+      console.log(JSON.stringify({ event: "map_sync", skipped: "needs NOTION_TOKEN, CHANGES and WORKSPACE_MAP_DATA_SOURCE_ID" }));
+      return;
+    }
+    ctx.waitUntil(
+      mapSyncTick(cfg, d1Store(env.CHANGES), (r) => notionRequest(env, r), controller.scheduledTime).catch((e) =>
+        console.error(JSON.stringify({ event: "map_sync", error: String(e instanceof Error ? e.message : e) })),
+      ),
+    );
   },
 } satisfies ExportedHandler<Env>;
